@@ -1,0 +1,304 @@
+---
+title: "Lab 2 Assumptions - Full"
+author: "Sam Kane"
+date: "`r Sys.Date()`"
+output: pdf_document
+---
+
+```{r libraries}
+library(haven)
+library(here)
+library(sandwich)
+library(lmtest)
+library(ggplot2)
+library(ggcorrplot)
+library(tidyverse)
+library(skimr)
+library(car)
+library(broom)
+library(rlang)
+library(patchwork)
+library(survey)
+library(qqplotr)
+```
+
+```{r setup, include=FALSE}
+df <- readRDS("../../data/processed/cleaned_data_exploration.rds")
+```
+
+# Large Sample and CLM Assumptions
+
+## IID
+
+The first OLS assumption, both for large samples and for the classical linear model, is that the data must be independent and identically distributed (IID). NHANES' sample design for the 2021-2023 cycle "drew a multi-year, stratified, clustered four-stage sample of the U.S. civilian noninstitutionalized population" ([NHANES](https://wwwn.cdc.gov/nchs/nhanes/continuousnhanes/overviewbrief.aspx?Cycle=2021-2023), 2024). NHANES randomly selected 30 geographical clusters, or primary sampling units (PSUs), comprising U.S. counties. From those counties, NHANES drew area segments and then households, selecting participants from each drawn household. The number of selected participants per household depended on the household size and person age: for each household, all participants ages 0-19 and older than 60 were selected; one adult aged 20-59 was selected for each household with fewer than three residents in this age range, and two were selected for households with four or more residents in this age range. Given NHANES' complex, multi-stage, probability cluster sampling design, classical standard error calculations would underestimate the population variance, as they fail to capture within-cluster correlations.
+
+To account for the geographic clustering around PSUs and make the data representative of the US population broadly, NHANES provides data weights for its data to inflate or deflate demographic and physiological data to reflect known distributions in the US population. Because not everyone in the broad NHANES sample is subjected to the same interviews and health tests, NHANES provides weights for each sub-sample group and recommends using the lowest-common denominator weights. In our case, the most granular NHANES sub-sample data that we used was the dietary recall interview, so we used the weights associated with that group.
+
+While weighting artificially makes the data behave as if it were geographically independent or un-clustered, it does not account for dependence between members of the same household. This results in independence concerns, which could mean that we have fewer observations than we think and that our standard errors may be overly narrow, which could lead us to incorrectly reject a null hypothesis thinking we have sufficient data, when in reality we would have to fail to reject. This increases the risk of Type I (false positive) error. NHANES does not identify household membership information to protect participant privacy, so subsetting based on unique households is not possible. Instead, NHANES provides a Masked Variance Unit (MVU) variable to approximate the variances that the true (non-public) design variables would estimate, which we use in a Taylor series linearization to calculate the appropriate variances. This artificially makes the data behave as if there were no household clustering, satisfying the independence requirement.
+
+```{r IID design}
+nhanes_design <- svydesign(
+  data = df,
+  id = ~MVU_PSU, # Masked variance id - cluster id
+  strata = ~MVU_STRATUM, # Masked variance stratification variable
+  weights = ~WEIGHT_DIET, # One-day dietary recall interview
+  nest = TRUE)
+```
+
+Although the data were drawn through clustering, they are identically distributed because all members of the US population had an equal chance of selection and representation in the study, given that each PSU had an equal chance of selection, as did the smaller units within each PSU. As such, findings are generalizable to the broader US population in the early 2020s.
+
+## Unique BLP
+
+![*Figure 1.* Variable Distributions](variable_distributions.png)
+
+We know the BLP exists because none of the explanatory variables have heavy tails (in terms of orders of magnitude) that would signify non-finite variance (see Figure 1). Additionally, most of these measures in reality have finite limits, so conceptually we know that the population measures are finite. For example, human age has an unknown albeit finite limit; activity, sedentarism, and sleep hours are bound by the amount of time in a day. While macronutrient intake and BMI could theoretically be unbounded, realistically, we know that people will consume a measurable, finite amount of carbs in a day, and similarly have a measurable, finite BMI, even if it is an extremely high outlier.
+
+```{r unique BLP - full model, eval=FALSE}
+# model with all variables throws contrast error
+fm_1 <- svyglm(log(CRP) ~ AGE + POVERTY + SFAT + TFAT + PROTEIN +
+                   CARBS + SEDENTARY + ACTIVITY + SLEEP_WORK + SLEEP_BREAK + BMI +
+                   GENDER + SMOKER_BINARY + ASPIRIN_ADV + ASPIRIN_SELF + ASPIRIN + LDL_CHOL +
+                   DEPRESSION, design = nhanes_design)
+
+# checking levels & rebuilding model one categorical variable at a time identified issues with ASPIRIN_SELF
+levels(df$GENDER)
+levels(df$SMOKER_BINARY)
+levels(df$ASPIRIN_ADV)
+levels(df$ASPIRIN_SELF)
+summary(df$ASPIRIN_SELF) # too many NAs to work
+levels(df$ASPIRIN)
+levels(df$DEPRESSION)
+```
+
+Aware that a BLP exists, we run a full model with all the independent variables to asses whether the BLP is unique, meaning there is no perfect collinearity. Our initial attempt finds too many NA values in `ASPIRIN_ADV` to work within the model, so we remove this variable and re-run the model.
+
+```{r unique BLP - no aspirin_self, eval=FALSE}
+# model without ASPIRIN_SELF:
+fm_2 <- svyglm(log(CRP) ~ AGE + POVERTY + SFAT + TFAT + PROTEIN +
+                   CARBS + SEDENTARY + ACTIVITY + SLEEP_WORK + SLEEP_BREAK + BMI +
+                   LDL_CHOL + GENDER + SMOKER_BINARY + ASPIRIN_ADV + ASPIRIN +
+                   DEPRESSION, design = nhanes_design)
+
+summary(fm_2)
+coeftest(fm_2, vcov = vcovHC(fm_2))
+vif(fm_2) # throws error due to ASPIRIN_ADV and ASPIRIN collinearity
+alias(fm_2) # check alias/collinearity culprit
+```
+
+The second attempt identifies perfect or near-perfect collinearity between `ASPIRIN_SELF` and `ASPIRIN`. Although the model did not drop both variables, we were unable to run take the variance inflation factor (VIF) due to high collinearity, which makes sense given that `ASPIRIN` is a composite measure of `ASPIRIN_ADV` and `ASPIRIN_SELF`. With so many NAs in `ASPIRIN_ADV`, the high collinearity between the remaining aspirin variables is not surprising. We remove `ASPIRIN_SELF` to proceed with only `ASPIRIN`.
+
+```{r unique BLP - full working model}
+df_model <- df %>% # subset to valid vars and rows without NAs
+  select(CRP, AGE, POVERTY, SFAT, TFAT, PROTEIN, CARBS, SEDENTARY, ACTIVITY, 
+         SLEEP_WORK, SLEEP_BREAK, BMI, LDL_CHOL, GENDER, SMOKER_BINARY, ASPIRIN, 
+         DEPRESSION, MVU_PSU, MVU_STRATUM, WEIGHT_DIET) %>% 
+  drop_na()
+
+
+nhanes_design <- svydesign( # update design to limited df so that we can pull residuals
+  data = df_model,
+  id = ~MVU_PSU, # Masked variance id - cluster id
+  strata = ~MVU_STRATUM, # Masked variance stratification variable
+  weights = ~WEIGHT_DIET, # One-day dietary recall interview
+  nest = TRUE)
+
+
+# model without ASPIRIN_SELF or ASPIRIN_ADV - works:
+full_model <- svyglm(log(CRP) ~ AGE + POVERTY + SFAT + TFAT + PROTEIN +
+                   CARBS + SEDENTARY + ACTIVITY + SLEEP_WORK + SLEEP_BREAK + BMI +
+                   LDL_CHOL + GENDER + SMOKER_BINARY + ASPIRIN + DEPRESSION, 
+                   design = nhanes_design)
+
+coeftest(full_model, vcov = vcov(full_model)) # uvcov(full_model) includes survey-weighted Taylor SEs; vcovHC does't compute design-robust SEs 
+
+# VIF check
+vif(full_model) # some collinearity between TFAT and SFAT (6.6 and 6.7, respectively)
+
+# correlation matrix
+correlation_matrix <- df_model%>%
+                      select(CRP, AGE, POVERTY, SFAT, TFAT, PROTEIN, CARBS, 
+                         SEDENTARY, ACTIVITY, SLEEP_WORK, SLEEP_BREAK, BMI, 
+                         LDL_CHOL, GENDER, SMOKER_BINARY, ASPIRIN, DEPRESSION) %>% 
+                      mutate_all(as.numeric) %>% # to see "correlation" approximations for ordinal vars
+                      cor(use = "pairwise.complete.obs")
+
+ggcorrplot(correlation_matrix, hc.order = TRUE,
+           lab = TRUE, lab_size = 1, ggtheme = ggplot2::theme_minimal()) +
+  theme(axis.text.x = element_text(angle = 90, vjust = 0.5, hjust = 1, size=7), 
+        axis.text.y = element_text(size=7))
+
+```
+
+Following these changes, we run a full model with all viable variables and find no perfect collinearity (no VIF factors above 10, no perfect correlation, and no dropped variables). That said, we identify a high VIF (\>6.0) for and near perfect correlation (r=0.9) between `TFAT` and `SFAT`, which also makes sense given that the latter is a subset of the former. When selecting models, we should only use one of these two variables. Alternatively, we consider substituting `TFAT` with `MFAT` and `PFAT`.
+
+```{r}
+df_model <- df %>% # subset to valid vars and rows without NAs
+  select(CRP, AGE, POVERTY, SFAT, MFAT, PFAT, PROTEIN, CARBS, SEDENTARY, ACTIVITY, 
+         SLEEP_WORK, SLEEP_BREAK, BMI, LDL_CHOL, GENDER, SMOKER_BINARY, ASPIRIN, 
+         DEPRESSION, MVU_PSU, MVU_STRATUM, WEIGHT_DIET) %>% 
+  drop_na()
+
+
+nhanes_design <- svydesign( # update design to limited df so that we can pull residuals
+  data = df_model,
+  id = ~MVU_PSU, # Masked variance id - cluster id
+  strata = ~MVU_STRATUM, # Masked variance stratification variable
+  weights = ~WEIGHT_DIET, # One-day dietary recall interview
+  nest = TRUE)
+
+
+# model without ASPIRIN_SELF or ASPIRIN_ADV - works:
+full_model <- svyglm(log(CRP) ~ AGE + POVERTY + SFAT + MFAT + PFAT + PROTEIN +
+                   CARBS + SEDENTARY + ACTIVITY + SLEEP_WORK + SLEEP_BREAK + BMI +
+                   LDL_CHOL + GENDER + SMOKER_BINARY + ASPIRIN + DEPRESSION, 
+                   design = nhanes_design)
+
+coeftest(full_model, vcov = vcov(full_model)) # uvcov(full_model) includes survey-weighted Taylor SEs; vcovHC does't compute design-robust SEs 
+
+# VIF check
+vif(full_model) # some collinearity between TFAT and SFAT (6.6 and 6.7, respectively)
+
+# correlation matrix
+correlation_matrix <- df_model%>%
+                      select(CRP, AGE, POVERTY, SFAT, MFAT, PFAT, PROTEIN, CARBS, 
+                         SEDENTARY, ACTIVITY, SLEEP_WORK, SLEEP_BREAK, BMI, 
+                         LDL_CHOL, GENDER, SMOKER_BINARY, ASPIRIN, DEPRESSION) %>% 
+                      mutate_all(as.numeric) %>% # to see "correlation" approximations for ordinal vars
+                      cor(use = "pairwise.complete.obs")
+
+ggcorrplot(correlation_matrix, hc.order = TRUE,
+           lab = TRUE, lab_size = 1, ggtheme = ggplot2::theme_minimal()) +
+  theme(axis.text.x = element_text(angle = 90, vjust = 0.5, hjust = 1, size=7), 
+        axis.text.y = element_text(size=7))
+
+```
+
+Replacing `TFAT` with `MFAT` and `PFAT` improves the model, although the VIFs remain high and there is still high (r=0.8) correlation between the fat variables.
+
+We also see moderate to strong correlations among the macronutrient variables (ranging from r=0.49 to r=.63), as well as between the sleep variables (r=0.71). Logged `CRP` also has a moderate correlation (r=0.41) with `BMI`, presenting a line of inquiry to follow.
+
+## Linear Conditional Expectation
+
+```{r  x vars vs CRP}
+
+plot_variables <- function(x_var, y_var, df) {
+  x = df[[as_label(enquo(x_var))]]
+  y = df[[as_label(enquo(y_var))]]
+  
+  p <- ggplot(df, aes(x = {{x_var}}, y = {{y_var}}))
+  
+  if (is.numeric(x) & is.numeric(y)) { # if both vars are numeric
+    p <- p + geom_point(alpha = 0.6) +
+    geom_smooth(method = "lm", se = TRUE, color = "blue")
+  } else if (!is.numeric(x) & is.numeric(y)) { # if x is categorical and y is numeric
+    p <- p + geom_count(alpha = 0.7)
+  } else { # if both vars are categorical
+    p <- ggplot(df, aes(x = {{ x_var }}, fill = {{ y_var }})) +
+      geom_bar(position = "dodge", alpha = 0.8)
+  }
+  
+  p + theme(axis.text.x = element_text(angle = 45, vjust = 1, hjust=1))
+}
+
+df_model$log_CRP <- log(df_model$CRP)
+
+plot_list <- list()  # store plots
+count <- 1
+
+for (col in names(df_model)) { # loop through vars and create resid vs var plots
+  if ((col != "resids") & (col !="MVU_STRATUM") & 
+      (col !="WEIGHT_DIET") & (col !="MVU_PSU") & (col !="predicts") &
+      (col !="log_CRP") & (col !="CRP")) {
+    p <- plot_variables(!!sym(col), !!sym("log_CRP"), df_model)
+    plot_list[[count]] <- p
+    count <- count + 1
+  }
+}
+
+combined <- wrap_plots(plot_list, ncol = 4) + # combine plots
+  plot_annotation(title = "CRP (logged) vs. Independent Variables")
+
+ggsave("crp-vs-indepvars.png",
+       combined,
+       width = 20,
+       height = 20,
+       dpi = 300)
+```
+
+![*Figure 2.* CRP (logged) versus each independent variable.](crp-vs-indepvars.png)
+
+The graphs of CRP (logged) versus each explanatory variable capture mostly weak, albeit linear relationships. Based on these results, we could consider log transforming protein, carbs, sedentarism, and activity.
+
+```{r var vs fitted}
+
+df_model <- df_model %>%  # create residual (error) and prediction (fitted) values columns
+  mutate(resids = residuals(full_model, type = "response")) %>% # need "response" due to surveyglm structure
+  mutate(predicts = predict(full_model))
+
+attr(df_model$resids, "label") <- "Model Residuals"
+attr(df_model$predicts, "label") <- "Model Fitted Values"
+
+plot_list <- list()  # store plots
+count <- 1
+
+for (col in names(df_model)) { # loop through vars and create resid vs var plots
+  if ((col != "resids") & (col !="MVU_STRATUM") & 
+      (col !="WEIGHT_DIET") & (col !="MVU_PSU") & (col !="predicts") &
+      (col !="log_CRP") & (col !="CRP")) {
+    p <- plot_variables(!!sym(col), !!sym("resids"), df_model)
+    plot_list[[count]] <- p
+    count <- count + 1
+  }
+}
+
+combined <- wrap_plots(plot_list, ncol = 2) + # combine plots
+  plot_annotation(title = "Residuals vs Independent Variables")
+
+ggsave("rvf_all_predictors.png",
+       combined,
+       width = 14,
+       height = 18,
+       dpi = 300)
+
+```
+
+![*Figure 3.* Residuals versus each independent variable.](rvf_all_predictors.png)
+
+The graphs of residual values versus each independent variable all show relatively flat relationships, centered around zero, providing no evidence that a linear conditional expectation does not exist.
+
+```{r predicted vs residuals}
+
+plot_variables(!!sym("predicts"), !!sym("resids"), df_model)
+
+```
+
+The residuals versus fitted values plot does not reveal any distinguishable patterns or curves indicative of non-linearity. There is a slightly negative relationship between the predicted and fitted values, but it is minimal and centers around zero, so we proceed with caution.
+
+## Constant Error Variance (Homoskedasticity)
+
+```{r homoskedasticity}
+bp <- lmtest::bptest(full_model)
+```
+
+A Breusch-Pagan test has a a p-value of `r bp$p.value`, based on which we fail to reject the null hypothesis that there is no evidence of a problem with homoskedasticity. However, the fanning present in the RVF plot suggests that the errors are not constant across all x values, implying heteroskedasticity. This heteroskedasticity does not generate concern around the use of classical standard errors because our model estimates standard errors based on the NHANES survey design.
+
+## Normal Distribution of Errors
+
+```{r qq plot}
+
+h <- ggplot(df_model, aes(x = resids)) +
+  geom_histogram(aes(y = after_stat(density)), bins=25, fill = "skyblue", color = "black") +
+  labs(title = "Distribution of Residuals", x = "Model Residuals", y = "Density")
+# mean(resid(full_model)) # really close to 0 
+
+qq <- ggplot(df_model, aes(sample = resids)) +
+  stat_qq_point() + # or stat_qq()
+  stat_qq_line(col = "blue") + # or geom_qq_line()
+  labs(title = "Normal Q-Q Plot",
+       x = "Theoretical Normal Quantiles",
+       y = "Sample Quantiles of Residuals")
+
+h / qq
+```
+
+The histogram of residuals shows that most of the errors are roughly symmetrical around zero, though there is a long right tail, which the Q-Q plot confirms. This suggests that

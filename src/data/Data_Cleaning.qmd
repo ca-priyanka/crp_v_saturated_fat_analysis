@@ -1,0 +1,400 @@
+---
+title: "Lab 2 - Data Cleaning"
+format: pdf
+editor: visual
+---
+
+This script takes in the raw NHANES data files, and outputs a csv of the cleaned data of interest
+
+```{r libraries, include=FALSE}
+library(haven)
+library(here)
+library(sandwich)
+library(lmtest)
+library(ggplot2)
+library(ggcorrplot)
+library(tidyverse)
+library(skimr)
+library(survey)
+```
+
+# 1. Load datasets
+
+NHANES dataset source: https://wwwn.cdc.gov/nchs/nhanes/continuousnhanes/default.aspx?Cycle=2021-2023.
+
+We used several NHANES datasets containing information about respondent demographics, inflammation proteins, diet, activity, sleep, body measurements, and lifestyles. All datasets contain a unique survey participant identifier variable (`SEQN`), so we can track respondents across areas of study. Below we outline the NHANES datasets we used and the variables of interest that we focused on within each dataset. This includes variables that were explored during our data exploration, but were not used in our final Models.
+
+-   **`demo`:** [Demographic Variables and Sample Weights (DEMO_L)](https://wwwn.cdc.gov/Nchs/Data/Nhanes/Public/2021/DataFiles/DEMO_L.htm). *This is the baseline dataset*.
+    -   `SEQN`: Respondent Sequence Number
+    -   `RIDAGEYR`: Age. Upper limit of 80.
+    -   `RIAGENDR`: Gender. Only values are 1 (male) and 2 (female).
+    -   `DMDEDUC2`: Education Level - adults 20+. Categorical Variable.
+    -   `WTINT2YR`: Full sample 2-year interview weight (household interview).
+    -   `WTMEC2YR`: Full sample 2-year MEC exam weight (general exam).
+    -   `SDMVSTRA`: Masked variance pseudo stratum.
+    -   `SDMVPSU`: Masked variance pseudo-PSU.
+-   **`hscrp`:** [High-Sensitivity C-Reactive Protein (HSCRP_L)](https://wwwn.cdc.gov/Nchs/Data/Nhanes/Public/2021/DataFiles/HSCRP_L.htm).
+    -   `LBXHSCRP`: HS C-Reactive protein (mg/L). Lower limit of 0.11.
+    -   `WTPH2YR`: Phlebotomy 2 Year Weight (general labwork).
+-   **`income`:** [Income (INQ_L)](https://wwwn.cdc.gov/Nchs/Data/Nhanes/Public/2021/DataFiles/INQ_L.htm)
+    -   `INDFMMPI`: Family monthly poverty level index. Upper limit of 5.00.
+-   **`diet`:** [Dietary Interview - Total Nutrient Intakes, First Day (DR1TOT_L)](https://wwwn.cdc.gov/Nchs/Data/Nhanes/Public/2021/DataFiles/DR1TOT_L.htm)
+    -   `DR1TSFAT`: Total saturated fatty acids (gm)
+    -   `DR1TTFAT`: Total fat (gm)
+    -   `DR1TPROT`: Protein (gm)
+    -   `DR1TCARB`: Carbohydrate (gm)
+    -   `WTDRD1`: Dietary day one sample weight (recall interview)
+-   **`activity`:**: [Physical Activity (PAQ_L)](https://wwwn.cdc.gov/Nchs/Data/Nhanes/Public/2021/DataFiles/PAQ_L.htm)
+    -   `PAD680`: Minutes of sedentary activity. Range of 0 to 1380. 7777 is "refused", 9999 is "don't know".
+-   **`sleep`:** [Sleep Disorders (SLQ_L)](https://wwwn.cdc.gov/Nchs/Data/Nhanes/Public/2021/DataFiles/SLQ_L.htm)
+    -   `SLD012`: Sleep hours - weekdays or workdays. Limited from 2 to 14.
+    -   `SLD013`: Sleep hours - weekends. Limited from 2 to 14.
+-   **`body`:** [Body Measures (BMX_L)](https://wwwn.cdc.gov/Nchs/Data/Nhanes/Public/2021/DataFiles/BMX_L.htm)
+    -   `BMXBMI`: Body Mass Index (kg/m\*\*2)
+-   **`smoking`:** [Smoking - Cigarette Use (SMQ_L)](https://wwwn.cdc.gov/Nchs/Data/Nhanes/Public/2021/DataFiles/SMQ_L.htm)
+    -   `SMQ040`: Do you now smoke cigarettes? - 1 (daily), 2 (some days), 3 (not at all)
+-   **`aspirin`:** [Preventive Aspirin Use (RXQASA_L)](https://wwwn.cdc.gov/Nchs/Data/Nhanes/Public/2021/DataFiles/RXQASA_L.htm)
+    -   `RXQ515`: Followed advice, took low-dose aspirin? - 1 (yes), 2 (no), 3 (sometimes), 4 (stopped), 7 (refused), 9 (don't know)
+    -   `RXQ520`: Taking low-dose aspirin on your own? - 1 (yes), 2 (no), 7 (refused), 9 (don't know)
+-   **`chol`:** [Cholesterol - Low-Density Lipoproteins (LDL) & Triglycerides (TRIGLY_L)](https://wwwn.cdc.gov/Nchs/Data/Nhanes/Public/2021/DataFiles/TRIGLY_L.htm)
+    -   `LBDLDL`: LDL-Cholesterol, Friedewald (mg/dL)
+    -   `WTSAF2YR`: Fasting Subsample 2 Year MEC Weight (fasting triglycerides).
+-   **`phq9`:** [Mental Health - Depression Screener (DPQ_L)](https://wwwn.cdc.gov/Nchs/Data/Nhanes/Public/2021/DataFiles/DPQ_L.htm) (Depression questionnaire)
+    -   `DPQ020`: Feeling down, depressed, or hopeless - ordinal scale of 0 to 3, 7 (refused), 9 (don't know)
+
+```{r reading in NHANES datasets}
+demo <- read_xpt(here("data", "raw", "DEMO_L.xpt"))
+hscrp <- read_xpt(here("data", "raw", "HSCRP_L.xpt"))
+income <- read_xpt(here("data", "raw", "INQ_L.xpt"))
+diet <- read_xpt(here("data", "raw", "DR1TOT_L.xpt"))
+activity <- read_xpt(here("data", "raw", "PAQ_L.xpt"))
+sleep <- read_xpt(here("data", "raw", "SLQ_L.xpt"))
+body <- read_xpt(here("data", "raw", "BMX_L.xpt"))
+smoking <- read_xpt(here("data", "raw", "SMQ_L.xpt"))
+aspirin <- read_xpt(here("data", "raw", "RXQASA_L.xpt"))
+chol <- read_xpt(here("data", "raw", "TRIGLY_L.xpt"))
+phq9 <- read_xpt(here("data", "raw", "DPQ_L.xpt"))
+```
+
+# 2. Randomly assign participants into exploration and confirmation datasets
+
+We randomly selected 30% of respondents (by `SEQN`) from the `demo` dataset to create an exploration dataset. The remaining 70% of respondents will comprise the confirmation dataset.
+
+```{r}
+## Randomly split participants into exploration and confirmation data sets, by SEQN from the demo data set (using this as the baseline data set, as it captures all study participants)
+  ## Note: Choosing to split into exploratory and confirmation sets here instead of after joining datasets together, as splitting the dataset from the baseline demographics data ensures that we're locking each participant (by SEQN) into a specific group, so even if we add additional datasets, there is no possibility of participants moving between exploration and confirmation groups.  
+## Placing 30% of values into the exploration set and 70% of values into the confirmation set 
+
+sequence_numbers <- unique(demo$SEQN)
+set.seed(123)
+sample_size <- floor(0.3 * length(sequence_numbers))
+exploration_values <- sample(sequence_numbers, size = sample_size)
+
+```
+
+# 3. Join Datasets
+
+To clean the data, we conduct an left join, by `SEQN`, of the above-listed datasets. We then create a new dataset retaining only the variables of interest, for which we remove or re-code invalid responses.
+
+```{r}
+# inner join all datasets
+df_raw <- hscrp |> 
+  left_join(demo, by = "SEQN", relationship = "one-to-one") |>
+  left_join(income, by = "SEQN", relationship = "one-to-one") |>
+  left_join(diet, by = "SEQN", relationship = "one-to-one") |>
+  left_join(activity, by = "SEQN", relationship = "one-to-one") |>
+  left_join(sleep, by = "SEQN", relationship = "one-to-one") |>
+  left_join(body, by = "SEQN", relationship = "one-to-one") |>
+  left_join(smoking, by = "SEQN", relationship = "one-to-one") |>
+  left_join(aspirin, by = "SEQN", relationship = "one-to-one") |>
+  left_join(chol, by = "SEQN", relationship = "one-to-one") |>
+  left_join(phq9, by = "SEQN", relationship = "one-to-one")
+
+```
+
+# 4. Rename Variables
+
+```{r}
+# Rename Columns for accessibility
+df_raw <- df_raw %>%
+  rename(
+    WEIGHT_INTERVIEW = WTINT2YR, # IN-HOME INTERVIEW WEIGHT FROM DEMO_L
+    WEIGHT_EXAM = WTMEC2YR, # MEC EXAM WEIGHT FROM DEMO_L 
+    MVU_STRATUM = SDMVSTRA, # STRATA WEIGHT 1 FROM DEMO_L
+    MVU_PSU = SDMVPSU, # STRATA WEIGHT 2 FROM DEMO_L
+    WEIGHT_CRP = WTPH2YR, # CRP PHLEBOTOMY WEIGHT
+    WEIGHT_DIET = WTDRD1, # DIETARY RECALL DAY 1 WEIGHT
+    WEIGHT_TRIGLY = WTSAF2YR, # TRIGLYCERIDES WEIGHT FROM LDL-TRIGLY-L
+    CRP = LBXHSCRP,
+    AGE = RIDAGEYR,
+    GENDER = RIAGENDR,
+    MARRIED = DMDMARTZ,
+    ED_LVL = DMDEDUC2, # HIGHEST GRADE/LEVEL OF SCHOOL COMPLETED
+    POVERTY = INDFMMPI, # FAMILY MONTHLY POVERTY LEVEL INDEX
+    SFAT = DR1TSFAT,
+    TFAT = DR1TTFAT, 
+    PROTEIN = DR1TPROT, 
+    CARBS = DR1TCARB,
+    SEDENTARY = PAD680, # MINUTES OF SEDENTATRY ACTIVITY
+    SLEEP_WORK = SLD012, # SLEEP HOURS - WORK DAYS
+    SLEEP_BREAK = SLD013, # SLEEP HOURS - NON WORK DAYS
+    BMI = BMXBMI, 
+    SMOKE_EVER = SMQ020,
+    SMOKE_NOW = SMQ040,
+    ASPIRIN_ADV = RXQ515,
+    ASPIRIN_SELF = RXQ520,
+    LDL_CHOL = LBDLDL,
+    DEPRESSION = DPQ020, 
+    SODIUM = DR1TSODI,
+    FIBER = DR1TFIBE, 
+    SUGAR = DR1TSUGR, 
+    MFAT = DR1TMFAT, 
+    PFAT = DR1TPFAT, 
+    WATER = DR1_320Z
+  )
+
+```
+
+# 5. Operationalize New Variables
+
+```{r}
+# Explore Activity data and operationalize variables
+# Create new moderate_activity variable, measuring minutes of moderate activity per day
+df_raw <- df_raw %>% 
+  mutate(moderate_activity = case_when( 
+    PAD790Q == 0 ~ 0,
+    PAD790U == "D" ~ (PAD790Q * PAD800), 
+    PAD790U == "W" ~ (PAD790Q * PAD800 / 7),
+    PAD790U == "M" ~ (PAD790Q * PAD800 / 30),
+    PAD790U == "Y" ~ (PAD790Q * PAD800 / 365)
+    )) %>% 
+  # Create new vigorous_activity variable, measuring minutes of vigorous activity per day
+  mutate(vigourus_activity = case_when(
+    PAD810Q == 0 ~ 0,
+    PAD810U == "D" ~ (PAD810Q * PAD820), 
+    PAD810U == "W" ~ (PAD810Q * PAD820 / 7),
+    PAD810U == "M" ~ (PAD810Q * PAD820 / 30),
+    PAD810U == "Y" ~ (PAD810Q * PAD820 / 365)
+    ))%>%
+  # Create new ACTIVITY variable, measuring total minutes of activity
+  mutate(ACTIVITY = moderate_activity + vigourus_activity)
+
+# Review new ACTIVITY variable (from data exploration))
+summary(df_raw$ACTIVITY) # max = 59994.000 -- should not surpass 1440 min in a day
+df_raw <- subset(df_raw, ACTIVITY <= 1440)
+attr(df_raw$ACTIVITY, "label") <- "Minutes of Moderate or Vigorous Activity per day"
+
+
+# Review MARRIED variable (from data exploration)
+df_raw$MARRIED[df_raw$MARRIED == 99] <- NA
+
+
+# Operationalize Smoking Variable 
+# 1: Smokes every day (currently)
+# 2: Smokes some days (currently)
+# 3: Smokes not at all (currently)
+# 4: Never smoked 
+# 5: Missing response
+
+df_raw$SMOKE_EVER[is.na(df_raw$SMOKE_EVER)] <- 0 #assign a value of zero to missing responses
+df_raw$SMOKE_NOW[is.na(df_raw$SMOKE_NOW)] <- 0 #assign a value of zero to missing responses
+
+df_raw <- df_raw %>% 
+  mutate(SMOKER = case_when(
+    SMOKE_EVER == 2 ~ 4, #Not a smoker
+    (SMOKE_EVER == 0 | SMOKE_EVER == 7 | SMOKE_EVER == 9) ~ 5, #Missing or Refused  
+    SMOKE_NOW == 1 ~ 1,
+    SMOKE_NOW == 2 ~ 2, 
+    SMOKE_NOW == 3 ~ 3,
+    ))
+attr(df_raw$SMOKER, "label") <- "Current Smoker (1:every day, 2: Some Days, 3: Not at all, 4: Never Smoked, 5: Uknown"
+
+
+
+# Operationalize Average Sleep Variable, assuming a standard 5 day work week and 2 day weekend
+df_raw$SLEEP_AVG <- ((df_raw$SLEEP_BREAK * 2) + (df_raw$SLEEP_WORK * 5)) / 7
+attr(df_raw$SLEEP_AVG, "label") <-"Average sleep hours"
+
+```
+
+# 6. Select Variables of Interest
+
+Select variables of interest into a new DataFrame
+
+```{r}
+# Select variables of interest
+df <- df_raw |> select(SEQN, CRP, AGE, GENDER, POVERTY, SFAT, TFAT,
+                    PROTEIN, CARBS, SEDENTARY, SLEEP_AVG, SLEEP_WORK, SLEEP_BREAK, BMI, SMOKER,
+                    ASPIRIN_ADV, ASPIRIN_SELF, LDL_CHOL, DEPRESSION,
+                    ACTIVITY, WATER,
+                    PFAT, MFAT, SUGAR, FIBER, SODIUM, ED_LVL, MARRIED,
+                    WEIGHT_INTERVIEW, WEIGHT_EXAM, MVU_STRATUM,
+                    MVU_PSU, WEIGHT_CRP, WEIGHT_DIET, WEIGHT_TRIGLY, 
+                    MVU_PSU, MVU_STRATUM)
+
+```
+
+# 6. Clean Data
+
+```{r}
+# Check for missing values in weight categories
+sum(is.na(df$WEIGHT_CRP)) # 0 NAs
+sum(is.na(df$WEIGHT_DIET)) # 0 NAs
+sum(is.na(df$WEIGHT_TRIGLY)) # 4731 NAs
+
+# remove rows with missing values in our variables of interest
+df <- df %>%
+ drop_na(CRP, SFAT)
+
+# clean SEDENTARY variable:
+# replace 7777 (don't know) and 9999 (refused) responses with "NA"
+df$SEDENTARY[df$SEDENTARY %in% c(7777, 9999)] <- NA
+
+# clean ASPIRIN_ADV - Asprin from Medical Advice variable:
+# replace 3 (sometimes) response with 1 (yes)
+# replace 4 (stopped aspirin use due to side effects) response with 2 (no)
+# replace 7 (refused) or 9 (don't know) responses with "NA"
+df$ASPIRIN_ADV[df$ASPIRIN_ADV == 3] <- 1
+df$ASPIRIN_ADV[df$ASPIRIN_ADV == 4] <- 2
+df$ASPIRIN_ADV[df$ASPIRIN_ADV %in% c(7, 9)] <- NA
+
+# clean ASPIRIN_SELF - Aspirin self prescribed variable :
+# replace 7 (refused) or 9 (don't know) responses with "NA"
+df$ASPIRIN_SELF[df$ASPIRIN_SELF %in% c(7, 9)] <- NA
+
+# Convert Aspirin Use and Smoking to Binary variables
+df <- df %>% 
+  mutate(ASPIRIN = case_when( 
+    ASPIRIN_ADV == 1 | ASPIRIN_SELF == 1 ~ 1, # Yes
+    ASPIRIN_ADV == 2 | ASPIRIN_SELF == 2 ~ 2 # No
+    )) %>% 
+  mutate(SMOKER_BINARY = case_when(
+    SMOKER == 1 | SMOKER == 2 ~  1, # Yes
+    SMOKER == 3 | SMOKER == 4 ~ 2, # No
+  ))
+
+
+
+# clean DEPRESSION variable:
+# replace 7 (refused) or 9 (don't know) responses with "NA"
+df$DEPRESSION[df$DEPRESSION %in% c(7, 9)] <- NA
+
+# # convert GENDER, SMOKER, and ASPIRIN variables to factors
+# df$GENDER <- as.factor(df$GENDER)
+# df$SMOKER <- as.factor(df$SMOKER)
+# df$ASPIRIN_ADV <- as.factor(df$ASPIRIN_ADV)
+# df$ASPIRIN_SELF <- as.factor(df$ASPIRIN_SELF)
+# df$ASPIRIN <- as.factor(df$ASPIRIN)
+# df$SMOKER_BINARY <- as.factor(df$SMOKER_BINARY)
+
+for (col_name in names(df)){
+  cat(col_name, ": ", class(df[[col_name]]), "\n")
+}
+
+# re-class as categoricals / ordinals
+df$GENDER <- factor(df$GENDER, labels = c("Male", "Female")) # categorical
+attr(df$GENDER, "label") <- "Gender"
+
+
+df$SMOKER <- factor(df$SMOKER,
+                   levels = 1:5,
+                   labels = c("Daily", "Some days", "Not at all", "Never", "Unknown"),
+                   ordered = TRUE
+)
+
+df$SMOKER_BINARY <- factor(df$SMOKER_BINARY,
+                   levels = (1:2),
+                   labels = c("Yes", "No"),
+                   ordered = TRUE
+)
+attr(df$SMOKER_BINARY, "label") <- "Current Smoker"
+
+df$ASPIRIN_ADV <- factor(df$ASPIRIN_ADV,
+                   levels = (1:4),
+                   labels = c("Yes", "No", "Sometimes", "Stopped"),
+                   ordered = TRUE
+)
+
+df$ASPIRIN_SELF <- factor(df$ASPIRIN_SELF,
+                   levels = (1:2),
+                   labels = c("Yes", "No"),
+                   ordered = TRUE
+)
+
+df$ASPIRIN <- factor(df$ASPIRIN,
+                   levels = (1:2),
+                   labels = c("Yes", "No"),
+                   ordered = TRUE
+)
+attr(df$ASPIRIN, "label") <- "Aspirin User"
+
+df$DEPRESSION <- factor(df$DEPRESSION,
+                   levels = (0:3),
+                   labels = c("Not at all", "Several Days", "More than half the days",
+                              "Nearly every day"),
+                   ordered = TRUE
+)
+
+df$ED_LVL <- factor(df$ED_LVL,
+                   levels = (1:5),
+                   labels = c("Less than 9th grade", "High school without diploma",
+                              "High school graduate/GED or equivalent",
+                              "Some college or AA degree", "College graduate or above"),
+                   ordered = TRUE
+)
+
+df$MARRIED <- factor(df$MARRIED,
+                   levels = (1:3),
+                   labels = c("Married/Living with partner", "Widowed/Divorced/Separated",
+                              "Never married"),
+                   ordered = FALSE
+)
+
+
+attr(df$CRP, "label") <- "hs-CRP (mg/L)"
+
+
+for (col_name in names(df)){
+  cat(col_name, ": ", class(df[[col_name]]), "\n")
+}
+
+summary(df)
+
+print(colSums(is.na(df)))
+
+```
+
+# 7. Split Data into Exploration and Confirmation Sets
+
+Using the randomized grouping conducted above, we pull data for respondents assigned to the exploration group into the exploration data frame, and place all remaining respondents in the confirmation data frame.
+
+For our final dataframes we select only the variables used in our models, and remove any rows with N/A values, to ensure that all models (regardless of independent variables included) are run on the same group of respondents.
+
+```{r}
+exploration_df <- df[df$SEQN %in% exploration_values, ]
+exploration_final <- exploration_df %>% # final data frame for models (only holds variables in final model)
+  select(SEQN, CRP, SFAT, AGE, GENDER, POVERTY, BMI, SEDENTARY, SLEEP_AVG, SMOKER_BINARY, ASPIRIN, WEIGHT_DIET, MVU_PSU, MVU_STRATUM) %>% 
+  drop_na()
+
+confirmation_df <- df[!df$SEQN %in% exploration_values, ]
+confirmation_final <- confirmation_df %>%  # final data frame for models (only holds variables in final model)
+  select(SEQN, CRP, SFAT, AGE, GENDER, POVERTY, BMI, SEDENTARY, SLEEP_AVG, SMOKER_BINARY, ASPIRIN, WEIGHT_DIET, MVU_PSU, MVU_STRATUM) %>% 
+  drop_na()
+
+```
+
+# 8. Export Data to RDS
+
+Save the exploration and confirmation data frames into their own RDS files for use in future data analysis.
+
+```{r}
+#converting to RDS to keep column attributes
+saveRDS(exploration_df, "../../data/processed/cleaned_data_exploration.rds")
+saveRDS(confirmation_df, "../../data/processed/cleaned_data_confirmation.rds")
+
+saveRDS(df, "../../data/interim/cleaned_data_full.rds") # full (unsplit) cleaned dataset
+saveRDS(exploration_final, "../../data/processed/exploration_final.rds") # for use in report models
+saveRDS(confirmation_final, "../../data/processed/confirmation_final.rds") # for use in report models
+
+
+```

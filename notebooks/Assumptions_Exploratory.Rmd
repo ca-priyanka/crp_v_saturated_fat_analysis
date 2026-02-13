@@ -1,0 +1,425 @@
+---
+title: "Lab 2 Assumptions - Full"
+author: "Sam Kane"
+date: "`r Sys.Date()`"
+output: pdf_document
+---
+
+```{r libraries}
+library(haven)
+library(here)
+library(sandwich)
+library(lmtest)
+library(ggplot2)
+library(ggcorrplot)
+library(corrplot)
+library(tidyverse)
+library(skimr)
+library(car)
+library(broom)
+library(rlang)
+library(patchwork)
+library(survey)
+library(qqplotr)
+```
+
+```{r setup, include=FALSE}
+df <- readRDS("../data/processed/cleaned_data_exploration.rds")
+df <- df %>% 
+  mutate(LOG_CRP = log(CRP), SQRT_SFAT = sqrt(SFAT)) %>% 
+  select(SEQN, MVU_STRATUM, MVU_PSU, WEIGHT_DIET, CRP, LOG_CRP, SFAT, SQRT_SFAT, AGE, GENDER, POVERTY, MFAT, PFAT, PROTEIN, CARBS, BMI, SEDENTARY, SLEEP_AVG, SMOKER_BINARY, ASPIRIN) %>% 
+  drop_na()
+
+attr(df$LOG_CRP, "label") <- "Logged hs-CRP (mg/L)"
+attr(df$SQRT_SFAT, "label") <- "Square root of total saturated fatty acids (gm)"
+```
+
+# Large Sample and CLM Assumptions
+
+## IID
+
+The first OLS assumption, both for large samples and for the classical linear model, is that the data must be independent and identically distributed (IID). NHANES' sample design for the 2021-2023 cycle "drew a multi-year, stratified, clustered four-stage sample of the U.S. civilian noninstitutionalized population" ([NHANES](https://wwwn.cdc.gov/nchs/nhanes/continuousnhanes/overviewbrief.aspx?Cycle=2021-2023), 2024). NHANES randomly selected 30 geographical clusters, or primary sampling units (PSUs), comprising U.S. counties. From those counties, NHANES drew area segments and then households, selecting participants from each drawn household. The number of selected participants per household depended on the household size and person age: for each household, all participants ages 0-19 and older than 60 were selected; one adult aged 20-59 was selected for each household with fewer than three residents in this age range, and two were selected for households with four or more residents in this age range. Given NHANES' complex, multi-stage, probability cluster sampling design, classical standard error calculations would underestimate the population variance, as they fail to capture within-cluster correlations.
+
+To account for the geographic clustering around PSUs and make the data representative of the US population broadly, NHANES provides data weights for its data to inflate or deflate demographic and physiological data to reflect known distributions in the US population. Because not everyone in the broad NHANES sample is subjected to the same interviews and health tests, NHANES provides weights for each sub-sample group and recommends using the lowest-common denominator weights. In our case, the most granular NHANES sub-sample data that we used was the dietary recall interview, so we used the weights associated with that group.
+
+While weighting artificially makes the data behave as if it were geographically independent or un-clustered, it does not account for dependence between members of the same household. This results in independence concerns, which could mean that we have fewer observations than we think and that our standard errors may be overly narrow, which could lead us to incorrectly reject a null hypothesis thinking we have sufficient data, when in reality we would have to fail to reject. This increases the risk of Type I (false positive) error. NHANES does not identify household membership information to protect participant privacy, so subsetting based on unique households is not possible. Instead, NHANES provides a Masked Variance Unit (MVU) variable to approximate the variances that the true (non-public) design variables would estimate, which we use in a Taylor series linearization to calculate the appropriate variances. This artificially makes the data behave as if there were no household clustering, satisfying the independence requirement.
+
+```{r IID design}
+nhanes_design <- svydesign(
+  data = df,
+  id = ~MVU_PSU, # Masked variance id - cluster id
+  strata = ~MVU_STRATUM, # Masked variance stratification variable
+  weights = ~WEIGHT_DIET, # One-day dietary recall interview
+  nest = TRUE)
+```
+
+Although the data were drawn through clustering, they are identically distributed because all members of the US population had an equal chance of selection and representation in the study, given that each PSU had an equal chance of selection, as did the smaller units within each PSU. As such, findings are generalizable to the broader US population in the early 2020s.
+
+## Unique BLP
+
+```{r unique BLP plots, warning=FALSE}
+plot_each_var <- function(var) {
+  
+  var_sym <- rlang::sym(var) # Convert string -> symbol (for tidy eval)
+  v <- df[[var]]
+  
+  p <- ggplot(data = df, aes(x = !!var_sym))
+
+  if (is.numeric(v)) {
+    p <- p + geom_histogram(aes(y = after_stat(density)), bins = 25,
+                       fill = "skyblue", color = "black") +
+      labs(y = "Density")
+  } else {
+    p <- p + geom_bar(fill = "skyblue", color = "black") +
+      labs(y = "Count") +
+      theme_minimal()
+  }
+  
+  p + theme_minimal(base_size = 30)
+}
+
+
+plots <- lapply(names(df[5:20]), plot_each_var)
+
+combined <- wrap_plots(plots, ncol=4) +
+  plot_annotation(
+    title = "Variable Distributions",
+    theme = theme(
+      plot.title = element_text(size = 40, face = "bold", hjust = 0.5)
+    )
+  )
+
+ggsave("final_explo_variable_distributions.png",
+       combined,
+       width = 40, 
+       height = 35, 
+       dpi = 300)
+```
+
+![Figure 1. Variable Distributions](final_explo_variable_distributions.png)
+
+We know the BLP exists because none of the explanatory variables have heavy tails (in terms of orders of magnitude) that would signify non-finite variance (see Figure 1). Additionally, most of these measures in reality have finite limits, so conceptually we know that the population measures are finite. For example, human age has an unknown albeit finite limit; activity, sedentarism, and sleep hours are bound by the amount of time in a day. While macronutrient intake and BMI could theoretically be unbounded, realistically, we know that people will consume a measurable, finite amount of carbs in a day, and similarly have a measurable, finite BMI, even if it is an extremely high outlier.
+
+```{r unique BLP m1}
+m1 <- svyglm(LOG_CRP ~ SFAT + AGE + GENDER + POVERTY + MFAT + PFAT + PROTEIN + CARBS + BMI + SEDENTARY + SLEEP_AVG + SMOKER_BINARY + ASPIRIN, design = nhanes_design)
+
+coeftest(m1, vcov = vcov(m1)) # uvcov(m1) includes survey-weighted Taylor SEs; vcovHC does't compute design-robust SEs 
+
+# VIF check
+vif(m1) # high values for macronutrients, smoker_binary
+
+# correlation matrix
+correlation_matrix <- df %>%
+                      select(5:20) %>% 
+                      mutate_all(as.numeric) %>% # to see "correlation" approximations for ordinal vars
+                      cor(use = "pairwise.complete.obs")
+
+# ggcorrplot(correlation_matrix,
+#            lab = TRUE, lab_size = 1.5, ggtheme = ggplot2::theme_minimal()) +
+#   theme(axis.text.x = element_text(angle = 90, vjust = 1, hjust = 1, size=7), 
+#         axis.text.y = element_text(size=7))
+
+corrplot(correlation_matrix, method='color', 
+         type='lower', diag=FALSE, 
+         title="Correlation Matrix of Exploratory Variables",
+         tl.cex=0.4, tl.col="gray20",
+         addCoef.col = 'gray20', number.cex=0.4,
+         cl.cex=0.4,
+         mar = c(0, 0, 1, 0))
+
+```
+
+Aware that a BLP exists, we run our original final linear model (`m1`), which regresses logged CRP on `SFAT`, demographic, macronutrient, BMI, and lifestyle variables. Although the model does not drop any variables due to perfect collinearity, we see extremely high variance inflation factors (VIF), particularly for the macronutrient variables. A correlation matrix shows these are highly inter-correlated, so we opt to remove `MFAT`, `PFAT`, `CARBS`, and `PROTEIN.`
+
+```{r unique BLP remove macronutrients}
+
+df <- df %>% 
+  select(-MFAT, -PFAT, -PROTEIN, -CARBS)
+
+m2 <- svyglm(LOG_CRP ~ SFAT + AGE + GENDER + POVERTY + BMI + SEDENTARY + SLEEP_AVG + SMOKER_BINARY + ASPIRIN, design = nhanes_design)
+
+coeftest(m2, vcov = vcov(m2)) # uvcov(m1) includes survey-weighted Taylor SEs; vcovHC does't compute design-robust SEs 
+
+# VIF check
+vif(m2) # high values for macronutrients, smoker_binary
+
+# correlation matrix
+correlation_matrix <- df %>%
+                      select(5:16) %>% 
+                      mutate_all(as.numeric) %>% # to see "correlation" approximations for ordinal vars
+                      cor(use = "pairwise.complete.obs")
+
+# ggcorrplot(correlation_matrix,
+#            lab = TRUE, lab_size = 2, ggtheme = ggplot2::theme_minimal()) +
+#   theme(axis.text.x = element_text(angle = 90, vjust = 1, hjust = 1, size=7), 
+#         axis.text.y = element_text(size=7))
+
+corrplot(correlation_matrix, method='color', 
+         type='lower', diag=FALSE, 
+         title="Correlation Matrix of Exploratory Variables",
+         tl.cex=0.4, tl.col="gray20",
+         addCoef.col = 'gray20', number.cex=0.4,
+         cl.cex=0.4,
+         mar = c(0, 0, 1, 0))
+
+```
+
+We update our final model to regress logged CRP on `SFAT`, demographics, BMI, and lifestyle variables, but not on other macronutrient variables. Again, the model does not drop any of the variables, so we still know that the BLP is unique, as there is no perfect collinearity. Additionally, the variables have much more moderate VIFs, and the correlation matrix shows variables that are at most moderately correlated.
+
+```{r unique BLP transform SFAT}
+m3 <- svyglm(LOG_CRP ~ SQRT_SFAT + AGE + GENDER + POVERTY + BMI + SEDENTARY + SLEEP_AVG + SMOKER_BINARY + ASPIRIN, design = nhanes_design)
+
+coeftest(m3, vcov = vcov(m3)) # uvcov(m1) includes survey-weighted Taylor SEs; vcovHC does't compute design-robust SEs 
+
+# VIF check
+vif(m3) # high values for macronutrients, smoker_binary
+
+# correlation matrix
+correlation_matrix <- df %>%
+                      select(5:16) %>% 
+                      mutate_all(as.numeric) %>% # to see "correlation" approximations for ordinal vars
+                      cor(use = "pairwise.complete.obs")
+
+# ggcorrplot(correlation_matrix,
+#            lab = TRUE, lab_size = 2, ggtheme = ggplot2::theme_minimal()) +
+#   theme(axis.text.x = element_text(angle = 90, vjust = 1, hjust = 1, size=7), 
+#         axis.text.y = element_text(size=7))
+
+corrplot(correlation_matrix, method='color', 
+         type='lower', diag=FALSE, 
+         title="Correlation Matrix of Exploratory Variables",
+         tl.cex=0.4, tl.col="gray20",
+         addCoef.col = 'gray20', number.cex=0.4,
+         cl.cex=0.4,
+         mar = c(0, 0, 1, 0))
+
+```
+
+Finally, we update the latest iteration of our final model to replace `SFAT` with a square root transformation, based on our exploratory analysis, which found a clustering around lower `SFAT` values. This model, `m3`, carries no multicollinearity concerns. Because `m2` and `m3` produce similar results, we continue testing both models against the remaining assumptions.
+
+Because our sample is large, the correlation matrix reveals no concerns, and none of the models' robust standard errors seem to be disproportionate to the coefficients or to meaningful real-world values for any of the variables, we proceed with caution.
+
+## Linear Conditional Expectation
+
+```{r  x vars vs CRP}
+plot_variables <- function(x_var, y_var, df) {
+  x = df[[as_label(enquo(x_var))]]
+  y = df[[as_label(enquo(y_var))]]
+  
+  p <- ggplot(df, aes(x = {{x_var}}, y = {{y_var}}))
+  
+  if (is.numeric(x) & is.numeric(y)) { # if both vars are numeric
+    p <- p + geom_point(alpha = 0.6) +
+    geom_smooth(method = "lm", se = TRUE, color = "blue")
+  } else if (!is.numeric(x) & is.numeric(y)) { # if x is categorical and y is numeric
+    p <- p + geom_count(alpha = 0.7)
+  } else { # if both vars are categorical
+    p <- ggplot(df, aes(x = {{ x_var }}, fill = {{ y_var }})) +
+      geom_bar(position = "dodge", alpha = 0.8)
+  }
+  
+  p + theme(axis.text.x = element_text(angle = 45, vjust = 1, hjust=1)) + 
+    theme_minimal(base_size = 40)
+}
+
+# loop through vars and create CRP vs var plots
+plot_list <- list()  # store plots
+count <- 1
+
+for (col in names(df[5:16])) {
+  if ((col !="LOG_CRP") & (col !="CRP")) {
+    p <- plot_variables(!!sym(col), !!sym("CRP"), df)
+    plot_list[[count]] <- p
+    count <- count + 1
+  }
+}
+
+combined <- wrap_plots(plot_list, ncol = 2) + # combine plots
+  plot_annotation(
+    title = "CRP vs. Independent Variables",
+    theme = theme(
+      plot.title = element_text(size = 40, face = "bold", hjust = 0.5)
+    )
+  )
+ggsave("final_explo_crp-vs-indepvars.png",
+       combined,
+       width = 30,
+       height = 45,
+       dpi = 300)
+
+plot_list <- list()  # store plots
+count <- 1
+
+for (col in names(df[5:16])) {
+  if ((col !="LOG_CRP") & (col !="CRP")) {
+    p <- plot_variables(!!sym(col), !!sym("LOG_CRP"), df)
+    plot_list[[count]] <- p
+    count <- count + 1
+  }
+}
+combined <- wrap_plots(plot_list, ncol = 2) + # combine plots
+  plot_annotation(
+    title = "CRP (logged) vs. Independent Variables",
+    theme = theme(
+      plot.title = element_text(size = 40, face = "bold", hjust = 0.5)
+    )
+  )
+
+ggsave("final_explo_crplogged-vs-indepvars.png",
+       combined,
+       width = 30,
+       height = 45,
+       dpi = 300)
+```
+
+![Figure 2. CRP (logged) versus each independent variable.](final_explo_crp-vs-indepvars.png)
+
+![*Figure 3.* CRP (logged) versus each independent variable.](final_explo_crplogged-vs-indepvars.png)
+
+The graphs of CRP (logged) versus each explanatory variable capture mostly weak, albeit linear relationships.
+
+```{r var vs fitted m2}
+
+df_m2 <- df %>%  # create residual (error) and prediction (fitted) values columns
+  mutate(resids = residuals(m2, type = "response")) %>% # need "response" due to surveyglm structure
+  mutate(predicts = predict(m2))
+
+attr(df_m2$resids, "label") <- "Model Residuals"
+attr(df_m2$predicts, "label") <- "Model Fitted Values"
+
+plot_list <- list()  # store plots
+count <- 1
+
+for (col in names(df_m2)) { # loop through vars and create resid vs var plots
+  if ((col != "SEQN") & (col != "resids") & (col !="MVU_STRATUM") & 
+      (col !="WEIGHT_DIET") & (col !="MVU_PSU") & (col !="predicts") &
+      (col !="LOG_CRP") & (col !="CRP")) {
+    p <- plot_variables(!!sym(col), !!sym("resids"), df_m2)
+    plot_list[[count]] <- p
+    count <- count + 1
+  }
+}
+
+combined <- wrap_plots(plot_list, ncol = 2) + # combine plots
+  plot_annotation(
+    title = "Residuals vs. Independent Variables",
+    theme = theme(
+      plot.title = element_text(size = 40, face = "bold", hjust = 0.5)
+    )
+  )
+ggsave("final_explo_rvf_all_predictors_m2.png",
+       combined,
+       width = 35,
+       height = 45,
+       dpi = 300)
+
+```
+
+![*Figure 4.* `m2` residuals versus each independent variable.](final_explo_rvf_all_predictors_m2.png)
+
+```{r var vs fitted m3}
+
+df_m3 <- df %>%  # create residual (error) and prediction (fitted) values columns
+  mutate(resids = residuals(m3, type = "response")) %>% # need "response" due to surveyglm structure
+  mutate(predicts = predict(m3))
+
+attr(df_m3$resids, "label") <- "Model Residuals"
+attr(df_m3$predicts, "label") <- "Model Fitted Values"
+
+plot_list <- list()  # store plots
+count <- 1
+
+for (col in names(df_m3)) { # loop through vars and create resid vs var plots
+  if ((col != "SEQN") & (col != "resids") & (col !="MVU_STRATUM") & 
+      (col !="WEIGHT_DIET") & (col !="MVU_PSU") & (col !="predicts") &
+      (col !="LOG_CRP") & (col !="CRP")) {
+    p <- plot_variables(!!sym(col), !!sym("resids"), df_m3)
+    plot_list[[count]] <- p
+    count <- count + 1
+  }
+}
+
+combined <- wrap_plots(plot_list, ncol = 2) + # combine plots
+  plot_annotation(
+    title = "Residuals vs. Independent Variables",
+    theme = theme(
+      plot.title = element_text(size = 40, face = "bold", hjust = 0.5)
+    )
+  )
+ggsave("final_explo_rvf_all_predictors_m3.png",
+       combined,
+       width = 35,
+       height = 45,
+       dpi = 300)
+
+```
+
+![*Figure 5.* `m3` residuals versus each independent variable.](final_explo_rvf_all_predictors_m3.png)
+
+For both `m2` and `m3`, the graphs of residual values versus each independent variable all show relatively flat relationships, centered around zero, providing no evidence that a linear conditional expectation does not exist.
+
+```{r predicted vs residuals}
+
+ggplot(df_m2, aes(x = predicts, y = resids)) +
+  geom_point(alpha = 0.6) +
+  geom_smooth(method = "lm", se = TRUE, color = "blue") +
+  labs(title="M2 Residuals vs. Fitted Values")
+
+ggplot(df_m3, aes(x = predicts, y = resids)) +
+  geom_point(alpha = 0.6) +
+  geom_smooth(method = "lm", se = TRUE, color = "blue") +
+  labs(title="M3 Residuals vs. Fitted Values")
+  
+```
+
+The residuals versus fitted values plot does not reveal any distinguishable patterns or curves indicative of non-linearity. There is a slightly negative relationship between the predicted and fitted values, but it is minimal and centers around zero, so we proceed with caution.
+
+## Constant Error Variance (Homoskedasticity)
+
+```{r homoskedasticity}
+bp_m2 <- lmtest::bptest(m2)
+bp_m3 <- lmtest::bptest(m3)
+```
+
+A Breusch-Pagan test for `m2` has a a p-value of `r bp_m2$p.value`, whereas a test for `m3` has a p-value of `r bp_m3$p.value`. In both cases, this leads us to fail reject the null hypothesis that there is no evidence of a problem with homoskedasticity. However, we see some fanning in the RVF plots, suggesting that the robust standard errors are not constant across all x values, implying a small degree of heteroskedasticity. This heteroskedasticity does not generate concern around the use of classical standard errors because our model estimates standard errors based on the NHANES survey design.
+
+## Normal Distribution of Errors
+
+```{r qq plots}
+
+h2 <- ggplot(df_m2, aes(x = resids)) +
+  geom_histogram(aes(y = after_stat(density)), bins=25, fill = "skyblue", color = "black") +
+  labs(title = "M2 Distribution of Residuals", x = "Model Residuals", y = "Density")
+# mean(resid(full_model)) # really close to 0 
+
+qq2 <- ggplot(df_m2, aes(sample = resids)) +
+  stat_qq_point() + # or stat_qq()
+  stat_qq_line(col = "blue") + # or geom_qq_line()
+  labs(title = "M2 Normal Q-Q Plot",
+       x = "Theoretical Normal Quantiles",
+       y = "Sample Quantiles of Residuals")
+
+h3 <- ggplot(df_m3, aes(x = resids)) +
+  geom_histogram(aes(y = after_stat(density)), bins=25, fill = "skyblue", color = "black") +
+  labs(title = "M3 Distribution of Residuals", x = "Model Residuals", y = "Density")
+# mean(resid(full_model)) # really close to 0 
+
+qq3 <- ggplot(df_m3, aes(sample = resids)) +
+  stat_qq_point() + # or stat_qq()
+  stat_qq_line(col = "blue") + # or geom_qq_line()
+  labs(title = "M3 Normal Q-Q Plot",
+       x = "Theoretical Normal Quantiles",
+       y = "Sample Quantiles of Residuals")
+
+(h2 | h3) / (qq2 | qq3)
+```
+
+For both models, the histogram of residuals shows that most of the robust standard errors are roughly symmetrical around zero, though there is a long right tail, which the Q-Q plots confirm.
+
+# Conclusions
+
+Although `m2` and `m3` (which use the untransformed and square-root transformation of `SFAT, respectively)` perform similarly against each of these assumptions, we opt opt to use the untransformed `SFAT` variable given that the results do not change much between `m2` and `m3` and because a model with an untransformed `SFAT` is easier to interpret and relate to real-life findings.
+
+Based on the above analysis, we conclude that our final model, `m2`, meets the large sample model assumptions of using IID data and having a unique BLP (that is, no perfect collinearity), as well as the first classical linear model (CLM) assumption of having a linear conditional expectation. Meeting these three assumptions provides statistical guarantees that the estimates from an ordinary least squares regression produce unbiased estimates that are as good as possible among the set of linear, unbiased estimators.
+
+`m3` does not satisfy the fourth and fifth CLM assumptions - homoskedasticity and normal distribution of errors, respectively. In a smaller sample, failing to meet these assumptions would lose the guarantee that the model's uncertainty estimates would also be unbiased. However, the large number of observations used for Model 4 unlock these guarantees through the central limit theorem and the weak law of large numbers.

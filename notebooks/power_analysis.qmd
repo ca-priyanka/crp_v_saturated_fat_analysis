@@ -1,0 +1,45 @@
+---
+title: "power_analysis"
+format: html
+---
+
+```{r}
+library(haven)
+library(here)
+library(sandwich)
+library(lmtest)
+library(ggplot2)
+library(ggcorrplot)
+library(tidyverse)
+library(skimr)
+library(survey)
+library(stargazer)
+library(patchwork)
+library(car)
+
+df <- readRDS(here("data", "processed", "confirmation_final.rds"))
+              
+nhanes_design <- svydesign(
+  data = df,
+  id = ~MVU_PSU, # Masked variance id - cluster id
+  strata = ~MVU_STRATUM, # Masked variance stratification variable
+  weights = ~WEIGHT_DIET, # Fasting labwork weights
+  nest = TRUE)
+
+model_4 <- svyglm(100*log(CRP) ~ SFAT + AGE + GENDER + POVERTY + BMI + SEDENTARY + SLEEP_AVG + SMOKER_BINARY + ASPIRIN, design = nhanes_design)
+
+alpha <- 0.05
+power <- 0.80
+
+se  <- coef(summary(model_4))["SFAT", "Std. Error"]
+dfd <- survey::degf(nhanes_design)
+
+t_alpha <- qt(1 - alpha/2, df = dfd)
+t_gamma <- qt(power, df = dfd)
+
+beta_mde <- (t_alpha + t_gamma) * se
+beta_mde
+
+```
+
+

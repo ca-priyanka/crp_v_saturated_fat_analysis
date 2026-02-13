@@ -1,0 +1,488 @@
+---
+title: "Lab 2"
+author: "Ellie Parker, Priyanka Bhatnagar, Sam Kane, Sean Li"
+subtitle: "[Inflammation and Saturated Fat](https://github.com/mids-w203/first-raw-moment/tree/main)"
+date: "9 December 2025"
+format:
+  pdf:
+    include-in-header: header.tex
+---
+
+```{r libraries, include=FALSE}
+library(haven)
+library(here)
+library(sandwich)
+library(lmtest)
+library(ggplot2)
+library(ggcorrplot)
+library(corrplot)
+library(tidyverse)
+library(skimr)
+library(survey)
+library(stargazer)
+library(patchwork)
+library(car)
+```
+
+# Introduction
+
+The American people have long been admonished by public health and medical professionals to avoid the consumption of saturated fat, as reflected by the *Dietary Guidelines for Americans, 2020-2025*, which recommend limiting daily saturated fat intake to less than 10% of total caloric intake (U.S. Department of Agriculture and U.S. Department of Health and Human Services, 2020). Yet there has been heightened scrutiny over this recommendation since July 2025, when United States Secretary of Health and Human Services Robert F. Kennedy Jr. proclaimed, "We are going to issue by December...new dietary guidelines that are common sense, that stress the need to eat saturated fats, dairy, of good meat, of fresh meat and vegetables" (C-SPAN, 2025). The present debate may thus shape the nation's upcoming dietary guidelines, which will serve as the basis of federal nutrition programs and public dietary advice for the coming five years.
+
+Saturated fat has been an ongoing focus of nutrition research and public health policy because of its imputed role in the leading causes of disease and disability worldwide, including cardiovascular disease (Astrup et al., 2020), type 2 diabetes mellitus (Guasch-Ferré et al., 2017), and various forms of cancer (Mei et al., 2024). The deleterious effects of saturated fat intake have been linked to an increase in chronic systemic inflammation (Fritsche, 2015). Systemic inflammation, a complex response orchestrated by the innate immune system, is commonly measured by the plasma biomarker C-reactive protein (CRP) (Zhou et al., 2024). Other unhealthy lifestyle factors, such as smoking, lack of physical activity, and sleep deprivation, have also been linked to inflammation (O’Connor & Irwin, 2010). Chronic inflammation is a hallmark of age-related decline (López-Otín et al., 2023) and is a key driver of cardiometabolic disease and cancer, among other major chronic diseases (Furman et al., 2019).
+
+There is mechanistic evidence that saturated fat intake increases inflammation via hypothalamic toll-like receptor 4 activation (Milanski et al., 2009) and inflammasome activation (Wen et al., 2011) in murine models. Additionally, small randomized controlled trials of human subjects demonstrated that meals rich in saturated fat lead to a higher postprandial CRP than isocaloric meals rich in omega-6 monounsaturated (Raz et al., 2013) or polyunsaturated fat (Masson & Mensink, 2011).
+
+However, the link between saturated fat intake and inflammation has not been clearly borne out by epidemiological studies. King et al. (2003) examined the National Health and Nutrition Examination Survey (NHANES) 1999-2000 data and concluded that saturated fat consumption was modestly associated with elevated CRP of \>3.0 mg/L. Yet while the third quartile of saturated fat intake was associated with elevated CRP (OR 1.58, 95% CI 1.02 to 2.44), the fourth quartile of saturated fat intake was not associated with elevated CRP (OR 1.44, 95% CI 0.80 to 2.58). Mazidi et al. (2017) subsequently examined the NHANES 2001-2010 data and did not find any significant associations between saturated fatty acid intake and CRP.
+
+Considering the current debate and recent changes in the dietary and metabolic landscape of the country, including the rise of ultra-processed food intake (Mendoza et al., 2024) and obesity (Emmerich et al., 2024), we examined the NHANES 2021-2023 data to reassess the saturated fat-inflammation relationship in a contemporary U.S. population.
+
+# Data and Methodology
+
+## Source and Sample
+
+Our analysis uses publicly available, nationally representative, cross-sectional data from NHANES, which is administered by the National Center for Health Statistics (NCHS) at the U.S. Centers for Disease Control and Prevention (CDC). We examine the data from the 2021 - 2023 continuous NHANES cycle. All NHANES microdata are de-identified and publicly accessible. Data for this project were downloaded directly from the CDC’s website.
+
+NHANES collects health, dietary, laboratory, and demographic information on individuals residing in the United States using a multistage, stratified sampling design. Respondents complete in-home interviews, followed by medical examinations and laboratory testing conducted in mobile examination centers (MECs). Dietary data is collected through two-day, structured 24-hour recall interviews administered by trained interviewers using computer-assisted dietary assessment tools; we use only the first dietary recall interview results. Biomarker and laboratory values including high-sensitivity C-reactive protein (CRP) are obtained through standardized clinical blood assays conducted by certified laboratories under strict quality-control procedures. Demographic, income, and lifestyle data were self-reported during household interviews.
+
+There were 11,933 participants in the original NHANES 2021-2023 dataset. After removing participants with missing values for any of the variables in our final model, our analytical sample consisted of 2,733 participants.
+
+The unit of observation in all datasets is an individual survey respondent, uniquely identified by the variable SEQN. Because NHANES uses a cross-sectional design, participants were followed for a brief period, covering the household interview, medical examination, and initial and follow-up dietary recall interviews spaced 3 to 10 days apart. We examined only data from the initial dietary recall interview to avoid dependence and time-series issues, as well as sample reduction, as some participants were lost to follow up.
+
+To support model development and prevent overfitting, we randomly dichotomized 30% of all study participants into an exploration dataset and the remaining 70% into a mutually exclusive confirmation dataset based on SEQN, prior to removing any missing values or engaging in any data cleaning or exploration. Following our data cleaning process, the exploration and confirmation datasets contained 857 and 1,876 observations, respectively.
+
+### Important Features and Considerations for Analysis
+
+NHANES uses probability sampling with survey weights to ensure representativeness. The 2021-2023 NHANES cycle implemented a modified sampling design that eliminated oversampling by race/ethnicity and income to reduce in-person contact during the COVID-19 pandemic, which resulted in smaller sample sizes and reduced precision for some demographic subgroups. Response rates in this cycle were lower than in previous years; however, NCHS conducted extensive nonresponse bias analyses and concluded that the released survey weights adequately address major sources of nonresponse and coverage error. Based on the NHANES recommendation to use the least-common denominator weights, meaning the weights associated with the test conducted on the smallest sample subset, we used the dietary recall interview weights for our model design.
+
+To account for the multi-stage probability sampling, stratification, and household clustering of the NHANES’ survey design, we applied a Taylor series linearization which works by approximating complex, nonlinear variance estimators with a first‑order Taylor expansion. In practice, the method expresses the estimator as a linear function of the sample observations. The result is a variance estimator that is consistent under the survey design, and accounts for stratification, clustering, and unequal sampling weights.
+
+```{r import data, include = FALSE}
+# Import cleaned confirmation data
+df <- readRDS("data/processed/confirmation_final.rds")
+
+# Import cleaned exploration data
+# df <- readRDS("data/processed/exploration_final.rds")
+```
+
+```{r survey design, include = FALSE}
+#Conduct a Taylor Series Linearization to Calculate Variance that accounts for the strata and clustering withing the sampling methodology of NHANEs. This means the regression coefficients are the same as weighted least squares, but the standard errors, confidence intervals, and p-values are corrected for clustering and stratification.
+
+nhanes_design <- svydesign(
+  data = df,
+  id = ~MVU_PSU, # Masked variance id - cluster id
+  strata = ~MVU_STRATUM, # Masked variance stratification variable
+  weights = ~WEIGHT_DIET, # Fasting labwork weights
+  nest = TRUE)
+
+#Given that WEIGHT_TRIGLY has 816 NAs, we would need to reduce our dataset (exclude NA rows) to run the models with these weights. NHANES recommends using the lowest-common denominator weight for analysis, which implies using the weights from pertinent survey components with the most NAs. However, because our final model does not include LDL Cholesterol, which was the only variable, we use the dietary interview weights.
+```
+
+## Variable Operationalization and Regression Methodology
+
+Given our goal of understanding the relationship between saturated fat and inflammation – as well as what other demographic, health metrics, and lifestyle factors could be confounding variables – we categorized data into the following four groups and conducted hierarchical linear regressions adding one category at a time:
+
+-   Dependent variable: C-Reactive Protein (mg/L), the inflammation measurement, was measured through laboratory blood work.
+-   Primary independent variable: Saturated fat intake (gm) was reported in a one-day dietary recall interview and translated into grams by a trained interviewer using computer-assisted dietary assessment tools.\
+-   Demographic variables: Age (years), gender (M/F), and family monthly income/poverty index level (0 to 5) were self-reported during household interviews.
+-   Health metric variables: Body mass index (kg/m^2^) was calculated by NHANES from weight and height data collected during the physical examination.\
+-   Lifestyle variables: Sedentary activity time (minutes/day), average sleep time (hours/day), whether the respondent is a smoker (Yes/No), and whether the respondent takes low-dose aspirin (Yes/No) were operationalized from self-reported data collected during household interviews.
+
+Respondents who had NA values for any of the variables used in the full model were removed from the dataset prior to running the first model to ensure the same sample of participants was used in every regression.
+
+While many of the variables were directly measured by NHANES, the smoking and aspirin use variables were operationalized by combining existing measurements and collapsing ordinal categories into binary values. For the binary smoker variable – since CRP reflects only current inflammation, and inflammation decreases significantly following smoking cessation – we grouped participants according to their current smoking status. A “No” value was assigned to respondents who have never smoked, as well as respondents who do not currently smoke. A “Yes” value was assigned to respondents who currently smoke some days or every day. For the binary aspirin variable, a “No” value was assigned to respondents who do not currently take low-dose aspirin. A “Yes” value was assigned to respondents who currently take low-dose aspirin in any frequency due to advice from a doctor or by their own prerogative. While the original variables provided more categories, given the number of control variables in our model, we transformed the ordinal variables into binary variables to increase the number of respondents in each category. Lastly, the average sleep time was calculated through a weighted average of reported sleep time on weekdays (or workdays) and reported sleep time on weekends (or non-workdays) assuming a standard schedule of 5 workdays and 2 non-workdays. While not a valid assumption for all respondents, this averaging allowed us to capture more sleep data than keeping only one variable while also addressing the multicollinearity between the two measured sleep variables.
+
+After looking at the distribution of CRP values (see Figure 1), and seeing a significant right-skew, we opted to apply a logarithmic transformation to the variable to make the distribution more symmetric and reduce the influence of the high outlier values. While an alternative approach could have been to apply Winsorization to limit the magnitude of the outliers, we opted to keep the outlying values as they could represent meaningful data points in understanding the relationships of our predictor variables and CRP. For our final transformation, we applied a 100 times multiplier to the logged CRP value to produce coefficient estimates on a more easily interpretable scale without altering the underlying statistical relationships.
+
+```{r CRP distributions, echo = FALSE, out.width = '99%', fig.align = 'center', fig.cap="Distribution of CRP and 100 x logged CRP."}
+# CRP distribution (original and log-transformed)
+p1 <- 
+ggplot(df, aes(x = CRP)) +
+  geom_histogram(bins = 30, fill = "steelblue", alpha = 0.7) +
+  labs(x = "CRP (mg/L)", y = "Count") +
+  theme(plot.title = element_text(hjust = 0.5, size = 10), 
+        axis.title.x = element_text(face="bold", colour="black", size = 9),
+        axis.text.x = element_text(size = 8),
+        axis.title.y = element_text(face="bold", colour="black", size = 9))
+  #theme_minimal()
+
+p2 <- 
+ggplot(df, aes(x = 100* log(CRP))) +
+  geom_histogram(bins = 30, fill = "darkorange", alpha = 0.7) +
+  labs(x = "100 log(CRP)", y = "Count") +
+  theme(plot.title = element_text(hjust = 0.5, size = 10), 
+        axis.title.x = element_text(face="bold", colour="black", size = 9),
+        axis.text.x = element_text(size = 8),
+        axis.title.y = element_text(face="bold", colour="black", size = 9))
+  #theme_minimal()
+
+
+(p1 | p2) + plot_annotation(
+  title = "Distributions of CRP and Transformed CRP",
+  theme = theme(plot.title = element_text(size=10, hjust=0.5)))
+
+```
+
+Saturated fat also had a positive skew. Although a square-root transformation of the variable yielded a distribution that was closer to normal, models with transformed and untransformed saturated fat performed almost identically against the classical linear model assumptions and yielded similar results. Due to these similarities and wanting to avoid overcomplicated results interpretations, we opted against transforming saturated fat. (For more details on the exploration of this variable and its model performance, please see Appendix 3).
+
+## Model Selection
+
+```{r DAG, echo=FALSE, fig.align='center', fig.cap="Causal directed acyclic graph."}
+
+knitr::include_graphics("reports/dag_cropped.png")
+```
+
+The causal directed acyclic graph (Figure 2) used for model specification. The green arrow at the bottom represents the causal pathway of interest, from saturated fat intake to CRP (Model 1). On the left are the potentially confounding demographic factors of age, gender, and income (added in Model 2). In the center is BMI, another potential confounder (added in Model 3). On the right are the lifestyle factors of sedentariness, sleep, smoking, and low-dose aspirin use, which are potential confound-blockers mediating the relationship between health consciousness and CRP (added in Model 4). At the top is health consciousness, a latent potential confounder that may affect both saturated fat intake and CRP.
+
+Based on our causal directed acyclic graph, we examined a series of 4 linear regression models. Model 1 regresses 100\*log(CRP) on saturated fat intake, to test whether there is an overall relationship between the two variables:
+
+$$
+100*\log(CRP) = β₀ + β₁ (Saturated Fat) + ε
+$$
+
+Building on that baseline model, Model 2 regresses 100\*log(CRP) on saturated fat intake and demographic factors (age, gender, and income), to avoid potential confounding by these demographic factors. Age and gender are potential confounders that may be related to both saturated fat intake (Jin & Nicodemus-Johnson, 2018) and CRP (Wyczalkowska-Tomasik et al., 2015; Lakoski et al., 2006). Income is another potential confounder, as previous studies have indicated that higher income is associated with lower saturated fat intake (Coxall et al., 2024) and decreased CRP (Muscatell et al., 2020).
+
+Model 3 regresses 100\*log(CRP) on saturated fat intake, demographic factors, and BMI. Increased BMI may increase both saturated fat intake and CRP (Jin et al., 2025; Wu & Ballantyne, 2020). BMI represents a potential confounder, and may also mediate the relationship between (latent) health consciousness and CRP.
+
+Model 4 regresses 100\*log(CRP) on saturated fat intake, demographic factors, BMI, and lifestyle factors (sedentariness, sleep, smoking, and low-dose aspirin use). As U.S. dietary guidelines have long recommended reduction of saturated fat intake, people who eat less saturated fat may be more likely to engage in other healthy behaviors that reduce inflammation (O’Connor & Irwin, 2010; Shrank et al., 2011; Olawore et al., 2024). We thus endeavored to reduce potential confounding from health consciousness (i.e., healthy user bias) by adjusting for sedentariness, sleep, smoking, and low-dose aspirin use.
+
+```{r models, include = FALSE}
+#We create a simple OLS model, regressing hs-CRP on saturated fat. We then explore larger models regressing hs-CRP on other variables of interest.
+
+# Base Model
+model_1 <- svyglm(100*log(CRP) ~ SFAT, design = nhanes_design)
+
+# Added Demographic Variables
+model_2 <- svyglm(100*log(CRP) ~ SFAT + AGE + GENDER + POVERTY, design = nhanes_design)
+
+# Added BMI
+model_3 <- svyglm(100*log(CRP) ~ SFAT + AGE + GENDER + POVERTY + BMI, design = nhanes_design)
+
+# Added Lifestyle variables
+model_4 <- svyglm(100*log(CRP) ~ SFAT + AGE + GENDER + POVERTY + BMI + SEDENTARY + SLEEP_AVG + SMOKER_BINARY + ASPIRIN, design = nhanes_design)
+
+```
+
+## Model Assumptions
+
+Our final model largely meets the large sample model assumptions of using independent and identically distributed (IID) data and having a unique best linear predictor (BLP), meaning there is no perfect collinearity.
+
+Although NHANES uses multi-stage clustering sample design, which inherently violates the independence assumption, we used the dietary recall interview survey weights to account for intracluster dependence and conducted a Taylor series linearization using masked variances to account for intrahousehold dependence. Designing our model while leveraging NHANES’ survey weights and masked variances makes the data artificially behave as if it were drawn from a random sample of the broader US population, ensuring that standard error estimates are not overly narrow due to independence concerns. Additionally, because all members of the non-institutionalized US population had an equal chance of selection at the first clustering stage, and probabilities of selection were multiplied through each subsequent stage, the data meet the identical distribution assumption. (NCHS claims that the NHANES survey design is nationally representative of the noninstitutionalized population; however, the survey is based on household interviews and thus might not be representative of unhoused people, people with intellectual disabilities, or others).
+
+```{r unique BLP, include=FALSE}
+plot_each_var <- function(var) {
+  
+  var_sym <- rlang::sym(var) # Convert string -> symbol (for tidy eval)
+  v <- df[[var]]
+  
+  p <- ggplot(data = df, aes(x = !!var_sym))
+
+  if (is.numeric(v)) {
+    p <- p + geom_histogram(aes(y = after_stat(density)), bins = 25,
+                       fill = "skyblue", color = "black") +
+      labs(y = "Density")
+  } else {
+    p <- p + geom_bar(fill = "skyblue", color = "black") +
+      labs(y = "Count") +
+      theme_minimal()
+  }
+  
+  p + theme_minimal(base_size = 10)
+}
+
+lapply(names(df[2:11]), plot_each_var)
+
+coeftest(model_4, vcov = vcov(model_4))
+m4_vif = vif(model_4)
+
+# correlation matrix
+correlation_matrix <- df[2:11] %>%
+  mutate_all(as.numeric) %>% # to see "correlation" approximations for ordinal vars
+  cor(use = "pairwise.complete.obs")
+
+corrplot(correlation_matrix, method='color', 
+         type='lower', diag=FALSE, 
+         tl.cex=0.5, tl.col="gray20",
+         addCoef.col = 'gray20', number.cex=0.5,
+         cl.cex=0.5,
+         mar = c(0, 0, 1, 0))
+
+title("Correlation Matrix of Final Variables")
+```
+
+None of the sample distributions of our metric variables have heavy tails. There is thus no clear evidence for infinite variance of these variables in the population, although the possibility of infinite variance in the population cannot be definitively ruled out. That said, all of our metric variables realistically have finite values, even if they are unknown. For instance, while there may be extreme BMI outliers, there is a finite – albeit perhaps unknown – maximum value for this measure. Based on this, we know that a BLP exists for this data. Further, we know the BLP is unique because our final model does not drop any variables due to perfect collinearity. A correlation matrix also shows moderate correlation at most between variables, and none of the model variables have a variance inflation factor above `r round(max(m4_vif), 2)`, further assuaging multicollinearity concerns. Based on this information, we are confident our data has a unique BLP.
+
+```{r RVF plot, echo=FALSE, warning=FALSE, message=FALSE, fig.cap="Scatterplot of Model 4 residuals versus fitted values."}
+df <- df %>%  # create residual (error) and prediction (fitted) values columns
+  mutate(resids = residuals(model_4, type = "response")) %>% # need "response" due to surveyglm structure
+  mutate(predicts = predict(model_4))
+
+attr(df$resids, "label") <- "Model Residuals"
+attr(df$predicts, "label") <- "Model Fitted Values"
+
+ggplot(df, aes(x = predicts, y = resids)) +
+  geom_point(alpha = 0.6) +
+  geom_smooth(method = "lm", se = TRUE, color = "blue") +
+  labs(title="Residuals vs. Fitted Values") +
+  theme(plot.title = element_text(size=11, hjust=0.5))
+
+```
+
+The final model also meets the third classical linear model (CLM) assumption of having a linear conditional expectation, based on weak but linear relationships between all independent variables and the outcome variable, as well as an RVF plot with an indistinguishable scatter and a flat line at zero (see Figure 3). Meeting these three assumptions provides statistical guarantees that the estimates from an ordinary least squares regression produce unbiased estimates that are as good as possible among the set of linear, unbiased estimators.
+
+# Results
+
+```{r stargazer, warning=FALSE, echo=FALSE, results='asis'}
+stargazer(model_1, model_2, model_3, model_4,
+          type = "latex",
+          title = "OLS Regression Results",
+          font.size = "small",
+          column.sep.width = "3pt",
+          align = TRUE,
+          dep.var.labels = "100 x Log(C-Reactive Protein)",
+          column.labels = c("Model 1", "Model 2", "Model 3", "Model 4"),
+          covariate.labels = c(
+            "Saturated Fat (gm)", "Age", "Gender: Female", "Income (Poverty Index)",
+            "BMI", "Daily Sedentary Minutes",
+            "Average Sleep Hours", "Non-Smoker", "No Aspirin"
+          ),
+          header = FALSE)
+
+```
+
+```{r, echo=FALSE}
+results <- function(model, pred) {
+  paste0(round(model[["coefficients"]][[pred]], 3),
+         ", 95% CI [",
+         round(confint(model)[pred,"2.5 %"], 3),
+         ", ",
+         round(confint(model)[pred,"97.5 %"], 3),
+         "]"
+  )
+}
+```
+
+
+Throughout the Results section, references to the CRP variable refer to 100 times the logged CRP unless otherwise stated.
+
+In Model 1, which was unadjusted, there was no significant association between saturated fat intake and CRP ($\beta$ = `r results(model_1, "SFAT")`, p \> 0.05).
+
+In Model 2, which adjusted for the demographic factors (age, gender, and income), there remained no significant association between saturated fat intake and CRP ($\beta$ = `r results(model_2, "SFAT")`, p \> 0.05). There was a positive association between female gender and CRP ($\beta$ = `r results(model_2, "GENDERFemale")`, p \< 0.01) and a negative association between income and CRP ($\beta$ = `r results(model_2, "POVERTY")`, p \< 0.01). There was no significant association between age and CRP ($\beta$ = `r results(model_2, "AGE")`, p \> 0.05).
+
+In Model 3, which adjusted for the demographic factors and BMI, there remained no significant association between saturated fat intake and CRP ($\beta$ = `r results(model_3, "SFAT")`, p \> 0.05). There was a positive association between BMI and CRP ($\beta$ = `r results(model_3, "BMI")`, p \< 0.01). There remained a positive association between female gender and CRP ($\beta$ = `r results(model_3, "GENDERFemale")`, p \< 0.01) and a negative association between income and CRP ($\beta$ = `r results(model_3, "POVERTY")`, p \< 0.05).
+
+In Model 4, which adjusted for the demographic factors, BMI, and lifestyle factors (sedentariness, sleep, smoking, and low-dose aspirin use), there remained no significant association between saturated fat intake and CRP ($\beta$ = `r results(model_4, "SFAT")`, p \> 0.05). There remained a positive association between female gender and CRP ($\beta$ = `r results(model_4, "GENDERFemale")`, p \< 0.05), with female gender (versus male gender) corresponding to a 32% increase in CRP. There remained a negative association between income and CRP ($\beta$ = `r results(model_4, "POVERTY")`, p \< 0.05), with each 1 unit increment in the family monthly poverty level index (calculated as the ratio of family monthly income to the federal poverty level) corresponding to a 6.7% decrease in CRP. There also remained a positive association between BMI and CRP ($\beta$ = `r results(model_4, "BMI")`, p \< 0.01), with each 1 kg/m^2^ increment BMI corresponding to a 7.6% increase in CRP. The lifestyle factors, including sedentariness, sleep, smoking, and low-dose aspirin, were not significantly associated with CRP (p \> 0.05).
+
+```{r, echo=FALSE, fig.width=7, fig.height=6, fig.cap="Model 4 added variable plots."}
+# Create added variable plots for our full model
+
+avPlots(model_4, 
+        id=FALSE,
+        ylab = ("100 Log(CRP) | others"),
+        mgp = c(2.2, 0.7, 0), # Adjust axis label spacing
+        cex.lab = 1, # Adjust axis label scale
+        font.lab = 2, # bold axis titles
+        layout = c(3,3), col = 'STEELBLUE', col.lines = 'DARKGREEN',
+        pch = 20, # small bullets
+        lwd = 2, # line weight
+        type="Wang", 
+        grid=TRUE)
+
+```
+
+# Discussion
+
+Ultimately, our results did not provide support for an association between saturated fat intake and CRP. This accords with a previous epidemiological study examining NHANES 2001-2010 data (Mazidi et al., 2017) and the position of the US Health Secretary (C-SPAN, 2025), but not mechanistic studies in animal models (Milanski et al., 2009; Wen et al., 2011) and small randomized controlled trials in human subjects (Masson & Mensink, 2011; Raz et al., 2013).
+
+Female gender (versus male gender) was associated with a 32% increase in CRP. This was in agreement with a prior analysis of the Multiethnic Study of Atherosclerosis (MESA) cohort, which found CRP levels to be 40% higher in women than men, with gender differences remaining after adjustment for confounders (Lakoski et al., 2006).
+
+Income was also positively associated with CRP, with each 1 unit increment in the family monthly poverty level index (calculated as the ratio of family monthly income to the federal poverty level) corresponding to a 6.7% decrease in CRP. This was in agreement with prior studies finding associations between socioeconomic status and inflammation (Muscatell et al., 2020), reinforcing the role of income as an important social determinant of health.
+
+Furthermore, BMI was positively associated with CRP, with each 1 kg/m^2^ increase in BMI corresponding to a 7.6% increase in CRP. Obesity is a well-known risk factor for chronic inflammation, which may play a key role in the development of metabolic syndrome (Jin et al., 2025; Wu & Ballantyne, 2020).
+
+While these results may be affected by biases such as residual confounding or reverse causality, if they do represent true causal effects, they would be clinically meaningful in certain patient populations, such as patients with elevated CRP (\>3.0 mg/L) and established cardiovascular disease. Burger et al. (2023) found that each 1 mg/L increment in CRP was associated with an 8% increased risk of myocardial infarction, ischemic stroke, or cardiovascular death in patients with established cardiovascular disease, independent of confounders. As a hypothetical illustration assuming these results represent a direct causal effects along a path from BMI to CRP to cardiovascular outcomes, in a patient with cardiovascular disease and a baseline CRP of 4.0 mg/L, a 5 kg/m^2^ increase in BMI would, ceteris paribus, lead to a 38% increase in CRP to 5.5 mg/L, in turn leading to a 12% increased risk of myocardial infarction, ischemic stroke, or cardiovascular death. Nonetheless, as BMI and CRP are influenced by multiple metabolic pathways, their true causal effects have yet to be firmly established.
+
+There are important limitations of the study to consider. The saturated fat intake and other dietary variables were based on a dietary interview asking about food and beverage intake in the past 24 hours. Such dietary recall interviews have been criticized for their potentially large measurement errors (Subar et al., 2015). Additionally, the timing of CRP measurement was not standardized, which may have increased measurement variability (Bogaty et al., 2013). Similarly, the lifestyle factors, which were based on participant recall in interviews, may have also had high measurement error and variability.
+
+Additionally, the confirmation set included 1,876 observations and may have been underpowered to detect a true relationship between saturated fat intake and CRP.
+
+There may have been omitted variable bias due to residual confounding. For example, individuals with larger appetites may tend to consume both more saturated fat and more anti-inflammatory foods, in which case failure to adjust for the intake of anti-inflammatory foods would obscure any true relationship between saturated fat and CRP. On the other hand, omitted variable bias may operate in the opposite direction, in the form of healthy user bias. For instance, individuals who are less health-conscious may tend to consume more saturated fat and fewer anti-inflammatory supplements. In this case, failure to adjust for anti-inflammatory supplement intake may lead to a spurious relationship between saturated fat and CRP. Another potentially important source of confounding would be inflammatory diseases such as infections and rheumatic disorders, which may both decrease saturated fat intake (on account of poor appetite or medical advice from their doctors) and increase CRP.
+
+While we adjusted for BMI due to its potential role as a confounder, BMI may alternatively serve as a mediator between saturated fat and CRP. That is, higher saturated fat intake may lead to increased BMI (Phillips et al., 2012), which may in turn lead to increased CRP. Thus, adjusting for BMI may block part of a causal pathway from saturated fat to CRP and thereby mask any true relationship between the two variables. This concern regarding bidirectional causality between saturated fat intake and BMI could potentially be addressed if the variables were measured repeatedly in the same individuals over time, but such longitudinal measurements are not available in the NHANES 2021-2023 data we examined.
+
+Furthermore, there may be reverse causality, i.e., from CRP to saturated fat intake. For example, patients with elevated CRP may reduce their saturated fat intake on the advice of their doctors. This may obscure the causal pathway of interest, i.e., from saturated fat to CRP.
+
+An additional limitation is that saturated fat intake was examined as a whole, although saturated fat intake generally comprises many saturated fatty acids of differing lengths, from (4-carbon-chain) butyric acid to (18-carbon-chain) stearic acid, which may have differential effects on CRP (Mazidi et al., 2017).
+
+Given the above limitations of the present study and the broad importance of understanding the relationship between saturated fat and inflammation, further research is warranted. While further epidemiological studies may address some of the limitations of the present study, they might not completely resolve certain concerns, such as confounding and reverse causation. Mechanistic *in vitro* and *in vivo* studies, Mendelian randomization studies, and randomized controlled trials may serve to bridge these gaps.
+
+\newpage
+
+# References
+
+```{=latex}
+\begingroup
+\setlength{\parindent}{-0.2in}
+\setlength{\leftskip}{0.2in}
+\setlength{\parskip}{8pt}
+```
+
+.
+
+Astrup, A., Magkos, F., Bier, D. M., Brenna, J. T., de Oliveira Otto, M. C., Hill, J. O., King, J. C., Mente, A., Ordovas, J. M., Volek, J. S., Yusuf, S., & Krauss, R. M. (2020). Saturated Fats and Health: A Reassessment and Proposal for Food-Based Recommendations: JACC State-of-the-Art Review. *Journal of the American College of Cardiology, 76*(7), 844–857. https://doi.org/10.1016/j.jacc.2020.05.077
+
+Bogaty, P., Dagenais, G. R., Joseph, L., Boyer, L., Leblanc, A., Bélisle, P., & Brophy, J. M. (2013). Time variability of C-reactive protein: implications for clinical risk stratification. *PloS one, 8*(4), e60759. https://doi.org/10.1371/journal.pone.0060759
+
+Burger, P. M., Pradhan, A. D., Dorresteijn, J. A. N., Koudstaal, S., Teraa, M., de Borst, G. J., van der Meer, M. G., Mosterd, A., Ridker, P. M., Visseren, F. L. J., & Utrecht Cardiovascular Cohort-Second Manifestations of ARTerial disease study group (2023). C-Reactive Protein and Risk of Cardiovascular Events and Mortality in Patients with Various Cardiovascular Disease Locations. *The American journal of cardiology, 197*, 13–23. https://doi.org/10.1016/j.amjcard.2023.03.025
+
+C-SPAN. (2025, July 26). *National Governors Association Conversation With Health and Human Services Secretary*. C-SPAN. https://www.c-span.org/program/public-affairs-event/national-governors-association-conversation-with-health-and-human-services-secretary/662657
+
+Coxall, S. C., Albers, F. E., Li, S. X., Shi, Z., Hodge, A. M., Lynch, B. M., & Melaku, Y. A. (2024). Dietary patterns derived by reduced rank regression, macronutrients as response variables, and variation by economic status: NHANES 1999-2018. *European journal of nutrition, 63*(8), 3207–3221. https://doi.org/10.1007/s00394-024-03501-z
+
+Emmerich, S. D., Fryar, C. D., Stierman, B., & Ogden, C. L. (2024). Obesity and Severe Obesity Prevalence in Adults: United States, August 2021-August 2023. *NCHS data brief*, (508), 10.15620/cdc/159281. https://doi.org/10.15620/cdc/159281
+
+Furman, D., Campisi, J., Verdin, E., Carrera-Bastos, P., Targ, S., Franceschi, C., Ferrucci, L., Gilroy, D. W., Fasano, A., Miller, G. W., Miller, A. H., Mantovani, A., Weyand, C. M., Barzilai, N., Goronzy, J. J., Rando, T. A., Effros, R. B., Lucia, A., Kleinstreuer, N., & Slavich, G. M. (2019). Chronic inflammation in the etiology of disease across the life span. *Nature medicine, 25*(12), 1822–1832. https://doi.org/10.1038/s41591-019-0675-0
+
+Fritsche K. L. (2015). The science of fatty acids and inflammation. *Advances in nutrition (Bethesda, Md.), 6*(3), 293S–301S. https://doi.org/10.3945/an.114.006940
+
+Guasch-Ferré, M., Becerra-Tomás, N., Ruiz-Canela, M., Corella, D., Schröder, H., Estruch, R., Ros, E., Arós, F., Gómez-Gracia, E., Fiol, M., Serra-Majem, L., Lapetra, J., Basora, J., Martín-Calvo, N., Portoles, O., Fitó, M., Hu, F. B., Forga, L., & Salas-Salvadó, J. (2017). Total and subtypes of dietary fat intake and risk of type 2 diabetes mellitus in the Prevención con Dieta Mediterránea (PREDIMED) study. *The American journal of clinical nutrition, 105*(3), 723–735. https://doi.org/10.3945/ajcn.116.142034
+
+Jin, H., & Nicodemus-Johnson, J. (2018). Gender and Age Stratified Analyses of Nutrient and Dietary Pattern Associations with Circulating Lipid Levels Identify Novel Gender and Age-Specific Correlations. *Nutrients, 10*(11), 1760. https://doi.org/10.3390/nu10111760
+
+Jin, Q., Liu, S., Zhang, Y., Ji, Y., Wu, J., Duan, H., Liu, X., Li, J., Zhang, Y., Lyu, Z., Song, F., Song, F., Li, H., & Huang, Y. (2025). Severe obesity, high inflammation, insulin resistance with risks of all-cause mortality and all-site cancers, and potential modification by healthy lifestyles. *Scientific reports, 15*(1), 1472. https://doi.org/10.1038/s41598-025-85519-9
+
+King, D. E., Egan, B. M., & Geesey, M. E. (2003). Relation of dietary fat and fiber to elevation of C-reactive protein. *The American journal of cardiology, 92*(11), 1335–1339. https://doi.org/10.1016/j.amjcard.2003.08.020
+
+Khayyatzadeh, S. S., Kazemi-Bajestani, S. M. R., Bagherniya, M., Mehramiz, M., Tayefi, M., Ebrahimi, M., Ferns, G. A., Safarian, M., & Ghayour-Mobarhan, M. (2017). Serum high C reactive protein concentrations are related to the intake of dietary macronutrients and fiber: Findings from a large representative Persian population sample. *Clinical biochemistry, 50*(13-14), 750–755. https://doi.org/10.1016/j.clinbiochem.2017.03.016
+
+Lakoski, S. G., Cushman, M., Criqui, M., Rundek, T., Blumenthal, R. S., D'Agostino, R. B., Jr, & Herrington, D. M. (2006). Gender and C-reactive protein: data from the Multiethnic Study of Atherosclerosis (MESA) cohort. *American heart journal, 152*(3), 593–598. https://doi.org/10.1016/j.ahj.2006.02.015
+
+López-Otín, C., Blasco, M. A., Partridge, L., Serrano, M., & Kroemer, G. (2023). Hallmarks of aging: An expanding universe. *Cell, 186*(2), 243–278. https://doi.org/10.1016/j.cell.2022.11.001
+
+Masson, C. J., & Mensink, R. P. (2011). Exchanging saturated fatty acids for (n-6) polyunsaturated fatty acids in a mixed meal may decrease postprandial lipemia and markers of inflammation and endothelial activity in overweight men. *The Journal of nutrition, 141*(5), 816–821. https://doi.org/10.3945/jn.110.136432
+
+Mazidi, M., Gao, H. K., Vatanparast, H., & Kengne, A. P. (2017). Impact of the dietary fatty acid intake on C-reactive protein levels in US adults. *Medicine, 96*(7), e5736. https://doi.org/10.1097/MD.0000000000005736
+
+Mei, J., Qian, M., Hou, Y., Liang, M., Chen, Y., Wang, C., & Zhang, J. (2024). Association of saturated fatty acids with cancer risk: a systematic review and meta-analysis. *Lipids in health and disease, 23*(1), 32. https://doi.org/10.1186/s12944-024-02025-z
+
+Mendoza, K., Smith-Warner, S. A., Rossato, S. L., Khandpur, N., Manson, J. E., Qi, L., Rimm, E. B., Mukamal, K. J., Willett, W. C., Wang, M., Hu, F. B., Mattei, J., & Sun, Q. (2024). Ultra-processed foods and cardiovascular disease: analysis of three large US prospective cohorts and a systematic review and meta-analysis of prospective cohort studies. *Lancet regional health. Americas, 37*, 100859. https://doi.org/10.1016/j.lana.2024.100859
+
+Milanski, M., Degasperi, G., Coope, A., Morari, J., Denis, R., Cintra, D. E., Tsukumo, D. M., Anhe, G., Amaral, M. E., Takahashi, H. K., Curi, R., Oliveira, H. C., Carvalheira, J. B., Bordin, S., Saad, M. J., & Velloso, L. A. (2009). Saturated fatty acids produce an inflammatory response predominantly through the activation of TLR4 signaling in hypothalamus: implications for the pathogenesis of obesity. *The Journal of neuroscience : the official journal of the Society for Neuroscience, 29*(2), 359–370. https://doi.org/10.1523/JNEUROSCI.2760-08.2009
+
+Muscatell, K. A., Brosso, S. N., & Humphreys, K. L. (2020). Socioeconomic status and inflammation: a meta-analysis. *Molecular psychiatry, 25*(9), 2189–2199. https://doi.org/10.1038/s41380-018-0259-2
+
+O'Connor, M. F., & Irwin, M. R. (2010). Links between behavioral factors and inflammation. *Clinical pharmacology and therapeutics, 87*(4), 479–482. https://doi.org/10.1038/clpt.2009.255
+
+Olawore, O., Stϋrmer, T., Glynn, R. J., & Lund, J. L. (2024). The Healthy User Effect in Pharmacoepidemiology. *American journal of epidemiology*, kwae358. Advance online publication. https://doi.org/10.1093/aje/kwae358
+
+Phillips, C. M., Kesse-Guyot, E., McManus, R., Hercberg, S., Lairon, D., Planells, R., & Roche, H. M. (2012). High dietary saturated fat intake accentuates obesity risk associated with the fat mass and obesity-associated gene in adults. *The Journal of nutrition, 142*(5), 824–831. https://doi.org/10.3945/jn.111.153460
+
+Raz, O., Steinvil, A., Berliner, S., Rosenzweig, T., Justo, D., & Shapira, I. (2013). The effect of two iso-caloric meals containing equal amounts of fats with a different fat composition on the inflammatory and metabolic markers in apparently healthy volunteers. *Journal of inflammation (London, England), 10*(1), 3. https://doi.org/10.1186/1476-9255-10-3
+
+Shrank, W. H., Patrick, A. R., & Brookhart, M. A. (2011). Healthy user and related biases in observational studies of preventive interventions: a primer for physicians. *Journal of general internal medicine, 26*(5), 546–550. https://doi.org/10.1007/s11606-010-1609-1
+
+Subar, A. F., Freedman, L. S., Tooze, J. A., Kirkpatrick, S. I., Boushey, C., Neuhouser, M. L., Thompson, F. E., Potischman, N., Guenther, P. M., Tarasuk, V., Reedy, J., & Krebs-Smith, S. M. (2015). Addressing Current Criticism Regarding the Value of Self-Report Dietary Data. *The Journal of nutrition, 145*(12), 2639–2645. https://doi.org/10.3945/jn.115.219634
+
+U.S. Department of Agriculture and U.S. Department of Health and Human Services. (2020). *Dietary Guidelines for Americans, 2020-2025* (9th ed.). U.S. Government Publishing Office.
+
+Wen, H., Gris, D., Lei, Y., Jha, S., Zhang, L., Huang, M. T., Brickey, W. J., & Ting, J. P. (2011). Fatty acid-induced NLRP3-ASC inflammasome activation interferes with insulin signaling. *Nature immunology, 12*(5), 408–415. https://doi.org/10.1038/ni.2022
+
+Wyczalkowska-Tomasik, A., Czarkowska-Paczek, B., Zielenkiewicz, M., & Paczek, L. (2016). Inflammatory Markers Change with Age, but do not Fall Beyond Reported Normal Ranges. *Archivum immunologiae et therapiae experimentalis, 64*(3), 249–254. https://doi.org/10.1007/s00005-015-0357-7
+
+Zhou, H. H., Tang, Y. L., Xu, T. H., & Cheng, B. (2024). C-reactive protein: structure, function, regulation, and role in clinical diseases. *Frontiers in immunology, 15*, 1425168. https://doi.org/10.3389/fimmu.2024.1425168
+
+```{=latex}
+\endgroup
+```
+
+\newpage
+
+# Appendix
+
+## 1. Data Source
+
+NHANES data are publicly available online on the [CDC Website](https://wwwn.cdc.gov/nchs/nhanes/continuousnhanes/default.aspx?Cycle=2021-2023).
+
+We used several NHANES datasets containing information about respondent demographics, inflammation proteins, diet, activity, sleep, body measurements, and lifestyles. No specialized API is required. We accessed the data through the Haven package’s `read_xpt()` function after downloading the XPT files provided by NCHS. All datasets contain a unique survey participant identifier variable (`SEQN`), so we can track respondents across areas of study. Below we outline the NHANES datasets we used, listing the variables we drew from each (listed by the name we assigned and the original NHANES variable code parenthetically, followed by a description of the variable).
+
+-   **demo:** [Demographic Variables and Sample Weights (DEMO_L)](https://wwwn.cdc.gov/Nchs/Data/Nhanes/Public/2021/DataFiles/DEMO_L.htm). This is the baseline dataset.
+
+    -   `AGE` (`RIDAGEYR`): Age. Upper limit of 80.
+
+    -   `GENDER` (`RIAGENDR`): Gender. Only values are 1 (male) and 2 (female).
+
+    -   `WEIGHT_DIET` (`WTDRD1`): Day 1 dietary recall interview weight.
+
+    -   `MVU_STRATUM` (`SDMVSTRA`): Masked variance pseudo stratum.
+
+    -   `MVU_PSU` (`SDMVPSU`): Masked variance pseudo-PSU.
+
+-   **hscrp:** [High-Sensitivity C-Reactive Protein (HSCRP_L)](https://wwwn.cdc.gov/Nchs/Data/Nhanes/Public/2021/DataFiles/HSCRP_L.htm).
+
+    -   `CRP` (`LBXHSCRP`): HS C-Reactive protein (mg/L). Lower limit of 0.11.
+
+-   **income:**[Income (INQ_L)](https://wwwn.cdc.gov/Nchs/Data/Nhanes/Public/2021/DataFiles/INQ_L.htm)
+
+    -   `POVERTY` (`INDFMMPI`): Family monthly poverty level index. Upper limit of 5.00.
+
+-   **diet:** [Dietary Interview - Total Nutrient Intakes, First Day (DR1TOT_L)](https://wwwn.cdc.gov/Nchs/Data/Nhanes/Public/2021/DataFiles/DR1TOT_L.htm)
+
+    -   `SFAT` (`DR1TSFAT`): Total saturated fatty acids (gm)
+
+    -   `TFAT` (`DR1TTFAT`): Total fat (gm)
+
+    -   `MFAT` (`DR1TMFAT`): Total monounsaturated fatty acids (gm)
+
+    -   `PFAT` (`DR1TPFAT`): Total polyunsaturated fatty acids (gm)
+
+    -   `PROTEIN` (`DR1TPROT`): Protein (gm)
+
+    -   `CARBS` (`DR1TCARB`): Carbohydrate (gm)
+
+-   **activity:** [Physical Activity (PAQ_L)](https://wwwn.cdc.gov/Nchs/Data/Nhanes/Public/2021/DataFiles/PAQ_L.htm)
+
+    -   `SEDENTARY` (`PAD680`): Minutes of sedentary activity. Range of 0 to 1380. 7777 is "refused", 9999 is "don't know".
+
+-   **sleep:** [Sleep Disorders (SLQ_L)](https://wwwn.cdc.gov/Nchs/Data/Nhanes/Public/2021/DataFiles/SLQ_L.htm)
+
+    -   `SLEEP_WORK` (`SLD012`): Sleep hours - weekdays or workdays. Limited from 2 to 14.
+
+    -   `SLEEP_BREAK` (`SLD013`): Sleep hours - weekends (or non-workdays). Limited from 2 to 14.
+
+    -   `SLEEP_AVG`: Weighted average of SLEEP_WORK and SLEEP_BREAK, assuming five worknights and two break nights per week.
+
+-   **body:** [Body Measures (BMX_L)](https://wwwn.cdc.gov/Nchs/Data/Nhanes/Public/2021/DataFiles/BMX_L.htm)
+
+    -   `BMI` (`BMXBMI`): Body Mass Index (kg/m\^2\^)
+
+-   **smoking:** [Smoking - Cigarette Use (SMQ_L)](https://wwwn.cdc.gov/Nchs/Data/Nhanes/Public/2021/DataFiles/SMQ_L.htm)
+
+    -   `SMOKER` (`SMQ040`): Do you now smoke cigarettes? - 1 (daily), 2 (some days), 3 (not at all).
+
+    -   `SMOKER_BINARY`: Current smoker - 1 (yes), 2 (no).
+
+-   **aspirin:** [Preventive Aspirin Use (RXQASA_L)](https://wwwn.cdc.gov/Nchs/Data/Nhanes/Public/2021/DataFiles/RXQASA_L.htm)
+
+    -   `ASPIRIN_ADV` (`RXQ515`): Followed advice, took low-dose aspirin? - 1 (yes), 2 (no), 3 (sometimes), 4 (stopped), 7 (refused), 9 (don't know)
+
+    -   `ASPIRIN_SELF` (`RXQ520`): Taking low-dose aspirin on your own? - 1 (yes), 2 (no), 7 (refused), 9 (don't know)
+
+    -   `ASPIRIN`: Currently taking low dose aspirin due to medical advice or self advice 1(yes), 2(no)
+
+## 2. List of Model Specifications
+
+Each of the models we tried on the exploratory dataset, and their justifications and lessons learned, are listed in our [Model Tracking file](notebooks/Model_Tracking.Rmd) (notebooks\\Model_Tracking.Rmd.
+
+## 3. Model Assumptions
+
+We iteratively tested our models as we developed them against all classical linear model assumptions. Our final model’s performance against these assumptions can be found in our [Confirmatory Assumptions file](notebooks/Assumptions_Confirmation.Rmd) (notebooks\\Assumptions_Confirmation.Rmd). Our exploratory dataset’s performance against the CLM assumptions, which informed some variable transformations (or lack thereof) and our final model selection, can be found in our [Exploratory Assumptions file](notebooks/Assumptions_Exploratory.Rmd) (notebooks\\Assumptions_Exploratory.Rmd). Lastly, [a full model assumptions file](notebooks/full_model_assumptions/Assumptions_Full.Rmd) (notebooks\\full_model_assumptions\\Assumptions_Full.Rmd), tests a full model – containing all initial prospective independent variables – against the CLM assumptions.
+
+The final residuals versus fitted values plot (presented above in this report) is as follows:
+
+```{r RVF 2, echo=FALSE}
+ggplot(df, aes(x = predicts, y = resids)) +
+  geom_point(alpha = 0.6) +
+  scale_x_continuous() +
+  geom_smooth(formula = y ~ x, method = "lm", se = TRUE, color = "blue") +
+  labs(title="Residuals vs. Fitted Values")
+
+```

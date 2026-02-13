@@ -1,0 +1,330 @@
+---
+title: "Model Tracking"
+author: "Ellie Parker, Priyanka Bhatnagar, Sam Kane, Sean Li"
+date: "2025-12-05"
+output: pdf_document
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE)
+library(survey)
+```
+
+## Purpose
+This document is used to track all models tested over the course of our data exploration. 
+
+```{r import data}
+# Load the exploration data frame, which contains cleaned data with more 
+# all variables used in our exploration process 
+
+df <- readRDS("../data/processed/cleaned_data_exploration.rds")
+```
+
+## Account for Study Design 
+Conduct a Taylor Series Linearization to Calculate Variance that accounts for the strata and clustering withing the sampling methodology of NHANEs. This means the regression coefficients are the same as weighted least squares, but the standard errors, confidence intervals, and p-values are corrected for clustering and stratification.
+
+Every regression model we run will reference this study design. 
+
+```{r}
+nhanes_design <- svydesign(
+  data = df,
+  id = ~MVU_PSU, # Masked variance id - cluster id
+  strata = ~MVU_STRATUM, # Masked variance stratification variable
+  weights = ~WEIGHT_DIET, # Fasting labwork weights
+  nest = TRUE)
+```
+
+# Models Tested during our data exploration
+
+## Base Models
+Regress our outcome variable: CRP (inflammation) on our main input variable: Saturated Fat.
+Goal: Understand base line relationship between our two primary variables. 
+Findings: No statistically significant relationship between CRP and Saturated Fat indicating that, in isolation, saturated fat intake does not show a meaningful linear association with inflammation levels in the population.
+```{r}
+model_a1 <- svyglm(CRP ~ SFAT, design = nhanes_design)
+summary(model_a1)
+```
+Conduct the same regression with a log transform of CRP to account for right tailed distribution
+Goal: Understand base line relationship between our two primary variables. 
+Findings: No statistically significant relationship between CRP and Saturated Fat.
+```{r}
+model_a2 <- svyglm(log(CRP) ~ SFAT, design = nhanes_design)
+summary(model_a2)
+```
+
+## Demographic Variables
+
+Regress CRP on saturated fat, age, gender, and income to control for demographic factors in our respondents. 
+Goal: Understand whether selected demographic variables show a relationship with CRP
+Findings: Gender has a statistically significant relationship with CRP
+After adjustment for demographics, the coefficient for SFAT remained near zero and statistically insignificant, suggesting that demographic differences do not explain or confound the relationship between saturated fat and CRP. Gender in isolation show significant relationship with CRP.
+
+```{r}
+model_b1 <- svyglm(CRP ~ SFAT + AGE + GENDER + POVERTY, design = nhanes_design)
+
+summary(model_b1)
+```
+Conduct the same regression with a log transform of CRP to account for right tailed distribution
+Findings: With the log tranform of CRP, poverty also has a statistically significant relationship with CRP
+```{r}
+model_b2 <- svyglm(log(CRP) ~ SFAT + AGE + GENDER + POVERTY, design = nhanes_design)
+
+summary(model_b2)
+```
+
+## Demographic and Dietary
+
+Regress CRP on saturated fat, age, gender, income, monounsaturated fat, polyunsaturated fat, protein, carbohydrates and fiber:
+Goal: Control for demographic factors and other dietary factors
+Findings: Only Gender continues to have a statistically significant relationship with CRP
+```{r}
+model_c1 <- svyglm(CRP ~ SFAT + AGE + GENDER + POVERTY + MFAT + PFAT + PROTEIN + CARBS + FIBER, design = nhanes_design)
+
+summary(model_c1)
+```
+Complete the same regression on the log transformation of CRP to understand
+Findings: Only Gender continues to have a statistically significant relationship with CRP
+```{r}
+model_c2 <- svyglm(log(CRP) ~ SFAT + AGE + GENDER + POVERTY + MFAT + PFAT + PROTEIN + CARBS + FIBER, design = nhanes_design)
+
+summary(model_c2)
+```
+## Addition of BMI
+Regress CRP on demographic variables and and BMI:
+Goal: Because BMI is a strong predictor of inflammation, we included it to see if the relationship between SFAT and CRP is mediated by body composition. 
+Findings: Gender continues to have a statistically significant relationship with CRP, BMI also shows a statically significant relationship with CRP
+```{r}
+model_d1 <- svyglm(log(CRP) ~ SFAT + AGE + GENDER + POVERTY + BMI, design = nhanes_design)
+
+summary(model_d1)
+```
+
+Regress CRP on saturated fat, demographic, dietary variables, and BMI:
+Goal: Because BMI is a strong predictor of inflammation, we included it to see if the relationship between SFAT and CRP is mediated by body composition. 
+Findings: Gender continues to have a statistically significant relationship with CRP, BMI and MFAT also shows a statically significant relationship with CRP
+```{r}
+model_d2 <- svyglm(log(CRP) ~ SFAT + AGE + GENDER + POVERTY + MFAT + PFAT + PROTEIN + CARBS + FIBER + BMI, design = nhanes_design)
+
+summary(model_d2)
+```
+
+## Demographic, Dietary, and Lifestyle
+Add physical activity, sleep, smoking status, and depression score. These factors capture health behaviors and mental health, which may influence both diet and inflammation
+
+Regress CRP on saturated fat, age, gender, income, monounsaturated fat, polyunsaturated fat, protein, carbohydrates, physical activity, smoking status 
+Goal: Control for demographic factors, other dietary factors, and lifestyle
+Findings: With all of these variables, none show a statistically significant relationship with CRP
+
+```{r}
+model_e <- svyglm(CRP ~ SFAT + AGE + GENDER + POVERTY + MFAT + PFAT + PROTEIN+ CARBS + FIBER + DEPRESSION + SMOKER, design = nhanes_design)
+
+summary(model_e)
+```
+Complete the same regression on the log transformation of CRP
+Findings: With all of these variables, none show a statistically significant relationship with CRP
+```{r}
+model_f <- svyglm(log(CRP) ~ SFAT + AGE + GENDER + POVERTY + MFAT + PFAT + PROTEIN+ CARBS + FIBER + DEPRESSION + SMOKER, design = nhanes_design)
+
+summary(model_f)
+```
+
+## Individual Lifestyle variables
+These tests were conducted to understand whether lifestyle variables alone have a statistically significant relationship with Inflammation 
+
+Regress CRP on saturated fat and sleep variables
+Goal: Understand whether sleep variables (average sleep hours during work days and average sleep hours during weekends) has a relationship with CRP
+Findings: No statistically significant relationship
+```{r}
+model_g <- svyglm(log(CRP) ~ SFAT + SLEEP_WORK + SLEEP_BREAK, design = nhanes_design)
+
+summary(model_g)
+```
+Regress CRP on saturated fat and Sedentary Activity
+Goal: Understand whether the average amount of time a respondent is sedentary every day has a relationship with CRP
+Findings: No statistically significant relationship 
+```{r}
+model_h <- svyglm(log(CRP) ~ SFAT + SEDENTARY, design = nhanes_design)
+
+summary(model_h)
+```
+Regress CRP on operationalized minutes of activity per day (moderate and vigorous) 
+Goal: Understand whether the average amount of time a respondent active every day has a relationship with CRP
+Findings: Amount of activity does appear to have a statistically significant relationship when no other variables are considered 
+```{r}
+model_i1 <- svyglm(log(CRP) ~ SFAT + ACTIVITY, design = nhanes_design)
+
+summary(model_i1)
+```
+
+Regress CRP on activity and BMI  
+Goal: Understand whether BMI is a confounding variable in the relationship between CRP and activity.
+Findings: With the additon of BMI into the model, activity no longer has a statistically significant relationship with CRP 
+```{r}
+model_i1 <- svyglm(log(CRP) ~ SFAT + ACTIVITY + BMI, design = nhanes_design)
+
+summary(model_i1)
+```
+
+
+Regress CRP on operationalized smoker variable
+Goal: Understand whether a respondants smoking status has a relationship with CRP
+Findings: Smoking does appear to have a statistically significant relationship when no other variables are considered 
+```{r}
+model_j1 <- svyglm(log(CRP) ~ SFAT + SMOKER, design = nhanes_design)
+
+summary(model_j1)
+```
+Regress CRP on binary smoker variable
+Goal: Understand whether a grouping smoking status into categories (currently smokes, and does not currently smoke) maintains the statistical signficance seen above
+Findings: Binary Smoking variable does appear to have a statistically significant relationship when no other variables are considered
+```{r}
+model_j2 <- svyglm(log(CRP) ~ SFAT + SMOKER_BINARY, design = nhanes_design)
+
+summary(model_j2)
+```
+Regress CRP on Depression variable
+Goal: Understand whether Depression alone has a relationship with CRP
+Findings: Depression does appear to have a statistically significant relationship when no other variables are considered
+```{r}
+model_j2 <- svyglm(log(CRP) ~ SFAT + DEPRESSION, design = nhanes_design)
+
+summary(model_j2)
+```
+
+## Individual Dietary Variables
+These tests were conducted to understand whether other dietary variables alone have a statistically significant relationship with Inflammation 
+
+Regress CRP on saturated fat and water intake
+Goal: Understand whether water intake has a relationship with CRP
+Findings: No statistically significant relationship 
+```{r}
+model_k <- svyglm(log(CRP) ~ SFAT + WATER, design = nhanes_design)
+
+summary(model_k)
+```
+
+Regress CRP on saturated fat and fiber intake
+Goal: Understand whether fiber intake has a relationship with CRP
+Findings: Fiber intake does appear to have a statistically significant relationship when no other variables are considered
+```{r}
+model_l <- svyglm(log(CRP) ~ SFAT + FIBER, design = nhanes_design)
+
+summary(model_l)
+```
+## Full Model
+Regress CRP on saturated fat and fiber intake
+Goal: Understand whether when all variables are considered, variables that appeared to previously have statistical significance still do
+Findings: When all variables are considered, none appear to have statistically significant relationship with CRP
+
+```{r}
+model_m <- svyglm(log(CRP) ~ SFAT + AGE + GENDER + POVERTY + TFAT + PROTEIN + CARBS + SEDENTARY + ACTIVITY + SLEEP_WORK + SLEEP_BREAK + BMI + SMOKER_BINARY + ASPIRIN, design = nhanes_design)
+
+summary(model_m)
+```
+
+## Model Progressions
+These were our initial set of "Final" models ran, however after further exploration into variable correlations and their standard error effects, we reduced the number of variables further as seen in the next section. 
+
+We began by modeling the log-transformed hs-CRP as a function of saturated fat intake alone.The log transformation was chosen to address skewness in CRP and improve model fit.
+```{r}
+model_1 <- svyglm(log(CRP) ~ SFAT, design = nhanes_design)
+
+summary(model_1)
+```
+
+To account for population heterogeneity, we added age, gender, and poverty level. These variables are known correlates of both diet and inflammation. 
+```{r}
+model_2 <- svyglm(log(CRP) ~ SFAT + AGE + GENDER + POVERTY , design = nhanes_design)
+
+summary(model_2)
+```
+
+We next added total fat, protein, and carbohydrates to isolate the specific role of saturated fat apart from overall diet composition. 
+```{r}
+model_3 <- svyglm(log(CRP) ~ SFAT + AGE + GENDER + POVERTY + PFAT + MFAT + PROTEIN + CARBS, design = nhanes_design)
+
+summary(model_3)
+```
+
+Because BMI is a strong predictor of inflammation, we included it to see if the relationship between SFAT and CRP is mediated by body composition.
+```{r}
+model_4 <- svyglm(log(CRP) ~ SFAT + AGE + GENDER + POVERTY + PFAT + MFAT + PROTEIN + CARBS + BMI, design = nhanes_design)
+
+summary(model_4)
+```
+
+Finally, we add physical activity, sleep, smoking status, and aspirin use. These factors capture health behaviors and mental health, which may influence both diet and inflammation.
+```{r}
+model_5 <- svyglm(log(CRP) ~ SFAT + AGE + GENDER + POVERTY + PFAT + MFAT + PROTEIN +  CARBS + BMI + SEDENTARY + SLEEP_WORK + SLEEP_BREAK + SMOKER_BINARY + ASPIRIN, design = nhanes_design)
+
+summary(model_5)
+```
+
+
+## Final Models
+These match the final models run in our report 
+
+We began by modeling the log-transformed hs-CRP as a function of saturated fat intake alone.The log transformation was chosen to address skewness in CRP and improve model fit.
+```{r}
+model_1 <- svyglm(log(CRP) ~ SFAT, design = nhanes_design)
+
+summary(model_1)
+```
+
+To account for population heterogeneity, we added age, gender, and poverty level. These variables are known correlates of both diet and inflammation. 
+```{r}
+model_2 <- svyglm(log(CRP) ~ SFAT + AGE + GENDER + POVERTY , design = nhanes_design)
+
+summary(model_2)
+```
+
+Because BMI is a strong predictor of inflammation, we included it to see if the relationship between SFAT and CRP is mediated by body composition.
+```{r}
+model_3 <- svyglm(log(CRP) ~ SFAT + AGE + GENDER + POVERTY + BMI, design = nhanes_design)
+
+summary(model_3)
+```
+
+Finally, we add physical activity, sleep, smoking status, and aspirin use. These factors capture health behaviors and mental health, which may influence both diet and inflammation.
+```{r}
+model_4 <- svyglm(log(CRP) ~ SFAT + AGE + GENDER + POVERTY + PFAT + MFAT + PROTEIN +  CARBS + BMI + SEDENTARY + SLEEP_WORK + SLEEP_AVG + ASPIRIN, design = nhanes_design)
+
+summary(model_4)
+```
+
+## Additional Model Transformations Considered
+
+We also looked at transforming SFAT to address a right tail in the distribution, however results in the exploration dataset did not yield significant enough differences from the un-transformed model to justify moving forward with the changes. Additional exploration into these transformations can be found in the Exploration.Rmd file.
+
+Exploring a log transformation of SFAT:
+Added +1 to every SFAT value to account for one zero value entry
+
+```{r}
+model_1c <- svyglm(log(CRP) ~ log(SFAT+1), design = nhanes_design)
+summary(model_1c)
+
+model_2c <- svyglm(log(CRP) ~ log(SFAT+1) + AGE + GENDER + POVERTY , design = nhanes_design)
+summary(model_2c)
+
+model_3c <- svyglm(log(CRP) ~ log(SFAT+1) + AGE + GENDER + POVERTY + BMI, design = nhanes_design)
+summary(model_3c)
+
+model_4c <- svyglm(log(CRP) ~ log(SFAT+1) + AGE + GENDER + POVERTY + PFAT + MFAT + PROTEIN +  CARBS + BMI + SEDENTARY + SLEEP_WORK + SLEEP_AVG + ASPIRIN, design = nhanes_design)
+summary(model_4c)
+```
+
+Exploring sqrt(SFAT)
+
+```{r}
+model_1d <- svyglm(log(CRP) ~ sqrt(SFAT), design = nhanes_design)
+summary(model_1d)
+
+model_2d <- svyglm(log(CRP) ~ sqrt(SFAT) + AGE + GENDER + POVERTY , design = nhanes_design)
+summary(model_2d)
+
+model_3d <- svyglm(log(CRP) ~ sqrt(SFAT) + AGE + GENDER + POVERTY + BMI, design = nhanes_design)
+summary(model_3d)
+
+model_4d <- svyglm(log(CRP) ~ sqrt(SFAT) + AGE + GENDER + POVERTY + PFAT + MFAT + PROTEIN +  CARBS + BMI + SEDENTARY + SLEEP_WORK + SLEEP_AVG + ASPIRIN, design = nhanes_design)
+summary(model_4d)
+```

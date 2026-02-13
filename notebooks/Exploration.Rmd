@@ -1,0 +1,212 @@
+---
+title: "Lab 2 Assumptions"
+author: "Sam Kane"
+date: "`r Sys.Date()`"
+output: pdf_document
+---
+
+```{r libraries}
+library(haven)
+library(here)
+library(sandwich)
+library(lmtest)
+library(ggplot2)
+library(ggcorrplot)
+library(tidyverse)
+library(skimr)
+library(car)
+library(broom)
+library(rlang)
+library(survey)
+library(patchwork)
+library(stargazer)
+
+```
+
+
+```{r setup, include=FALSE}
+df <- readRDS("../data/processed/cleaned_data_exploration.rds")
+```
+
+# Distribution of Variables
+
+```{r variable distributions, warning=FALSE}
+plot_each_var <- function(var) {
+  
+  var_sym <- rlang::sym(var) # Convert string -> symbol (for tidy eval)
+  v <- df[[var]]
+  
+  p <- ggplot(data = df, aes(x = !!var_sym))
+
+  if (is.numeric(v)) {
+    p + geom_histogram(aes(y = after_stat(density)), bins = 25,
+                       fill = "skyblue", color = "black") +
+      labs(y = "Density")
+  } else {
+    p + geom_bar(fill = "skyblue", color = "black") +
+      labs(y = "Count") +
+      theme_minimal()
+  }
+}
+
+
+plots <- lapply(names(df), plot_each_var)
+
+combined <- wrap_plots(plots, ncol=4) +
+  plot_annotation(title = "Variable Distributions")
+
+combined
+```
+
+
+# Review Variables and relationships
+
+```{r variable relationships}
+# long_data = df %>%
+#   mutate_all(as.character) %>%
+#   pivot_longer(AGE:ASPIRIN, names_to = "x_var", values_to = "x")
+
+for (col_name in names(df)){
+  cat(col_name, ": ", class(df[[col_name]]), "\n")
+}
+
+
+plot_variables <- function(x_var, y_var) {
+  x = df[[as_label(enquo(x_var))]]
+  y = df[[as_label(enquo(y_var))]]
+  
+  p <- ggplot(df, aes(x = {{x_var}}, y = {{y_var}}))
+  
+  if (is.numeric(x) & is.numeric(y)) { # if both vars are numeric
+    p <- p + geom_point(alpha = 0.6) +
+    geom_smooth(method = "lm", se = TRUE, color = "blue")
+  } else if (!is.numeric(x) & is.numeric(y)) { # if x is categorical and y is numeric
+    p <- p + geom_count(alpha = 0.7)
+  } else { # if both vars are categorical
+    p <- ggplot(df, aes(x = {{ x_var }}, fill = {{ y_var }})) +
+      geom_bar(position = "dodge", alpha = 0.8)
+  }
+  
+  p + theme(axis.text.x = element_text(angle = 45, vjust = 1, hjust=1))
+}
+
+for (col in names(df)) {
+  print(plot_variables(!!sym(col), !!sym("CRP")))
+}
+
+```
+
+We see a lot of flat relationships with the outcome variable, so we examine the relationships when we log CRP:
+
+```{r variable relationships with log(crp)}
+# create matrix of plots: log(CRP) vs each x-var
+df$log_CRP <- log(df$CRP)
+
+for (col in names(df)) {
+  print(plot_variables(!!sym(col), !!sym("log_CRP")))
+}
+```
+Based on the plots above, we should consider:
+
+* Examining why so many families have a monthly poverty index of exactly 5.
+* Taking a look at why total fat, carbs, and protein have much fewer datapoints on the right, and whether that is an issue.
+
+# Transforming SFAT
+
+SFAT looks a bit clustered on the left:
+
+```{r}
+hist(df$SFAT)
+
+plot(df$SFAT, df$CRP)
+plot(df$SFAT, 100*log(df$CRP))
+
+```
+
+
+```{r}
+hist(log(df$SFAT+1))
+
+plot(log(df$SFAT+1), df$CRP)
+plot(log(df$SFAT+1), 100*log(df$CRP))
+```
+
+Logged SFAT is a mirror of SFAT.
+
+What about a quadratic transformation?
+
+```{r}
+plot(df$SFAT)
+plot(I(df$SFAT)^2)
+
+hist(df$SFAT)
+hist(I(df$SFAT)^2)
+```
+
+Nope... square root?
+
+```{r}
+plot(df$SFAT)
+plot(sqrt(df$SFAT))
+
+hist(df$SFAT)
+hist(sqrt(df$SFAT))
+
+plot((df$SFAT), 100*log(df$CRP))
+plot(sqrt(df$SFAT), 100*log(df$CRP))
+
+```
+
+How does this affect our models?
+
+```{r}
+nhanes_design <- svydesign(
+  data = df,
+  id = ~MVU_PSU, # Masked variance id - cluster id
+  strata = ~MVU_STRATUM, # Masked variance stratification variable
+  weights = ~WEIGHT_DIET, # Fasting labwork weights
+  nest = TRUE)
+
+
+# Base Model
+model_1 <- svyglm(100*log(CRP) ~ sqrt(SFAT), design = nhanes_design)
+summary(model_1)
+
+# Added Demographic Variables
+model_2 <- svyglm(100*log(CRP) ~ sqrt(SFAT) + AGE + GENDER + POVERTY, design = nhanes_design)
+summary(model_2)
+
+# Added BMI
+model_3 <- svyglm(100*log(CRP) ~ sqrt(SFAT) + AGE + GENDER + POVERTY + BMI, design = nhanes_design)
+summary(model_3)
+
+# Added Lifestyle variables
+model_4 <- svyglm(100*log(CRP) ~ sqrt(SFAT) + AGE + GENDER + POVERTY + BMI + SEDENTARY + SLEEP_AVG + SMOKER_BINARY + ASPIRIN, design = nhanes_design)
+summary(model_4)
+
+```
+
+## 
+
+```{r stargazer, warning=FALSE, echo=FALSE, results='asis'}
+stargazer(model_1, model_2, model_3, model_4,
+          type = "text",
+          title = "OLS Regression Results",
+          font.size = "small",
+          column.sep.width = "3pt",
+          align = TRUE,
+          dep.var.labels = "100 x Log(C-Reactive Protein)",
+          column.labels = c("Model 1", "Model 2", "Model 3", "Model 4"),
+          covariate.labels = c(
+            "Square Root of Saturated Fat (gm)", "Age", "Gender: Female", "Income (Poverty Index)",
+            "BMI", "Daily Sedentary Minutes",
+            "Average Sleep Hours", "Non-Smoker", "No Aspirin"
+          ),
+          header = FALSE)
+
+```
+
+Given that square-root-transformed SFAT does not significantly change our results, relative to untransformed SFAT, we opt out of transforming the variable. Avoiding a transformation also makes for more straightforward results interpretations.
+
+
+
